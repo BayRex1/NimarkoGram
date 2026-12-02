@@ -92,7 +92,7 @@ public class ChatsPreferencesActivity extends UniversalPreferencesActivity {
 
     private static final int notificationSoundRow = 70, vibrateInChatsRow = 71;
 
-    private static final int messageMenuRow = 80, messageFilterRow = 81;
+    private static final int messageMenuRow = 80, messageFilterRow = 81, joinRequestsRow = 82;
 
     public ChatsPreferencesActivity() {
         this(PAGE_OVERVIEW);
@@ -374,6 +374,9 @@ public class ChatsPreferencesActivity extends UniversalPreferencesActivity {
         items.add(asSettingsLink(messageFilterRow, IconBackgroundColors.RED,
                 R.drawable.msg_search, getString(R.string.NM_Message_Filtering),
                 getString(R.string.NM_SettingsSummaryMessageFilters)));
+        items.add(asSettingsLink(joinRequestsRow, IconBackgroundColors.BLUE,
+                R.drawable.msg_folders, "Заявки",
+                "История заявок на вступление в группы и каналы"));
         items.add(UItem.asShadow(null));
     }
 
@@ -400,6 +403,15 @@ public class ChatsPreferencesActivity extends UniversalPreferencesActivity {
             return;
         } else if (id == openToolsRow) {
             presentFragment(new ChatsPreferencesActivity(PAGE_TOOLS));
+            return;
+        }
+
+        if (id == joinRequestsRow) {
+            AlertDialog.Builder builder = new AlertDialog.Builder(getParentActivity());
+            builder.setTitle("Заявки на вступление");
+            builder.setMessage("Здесь будет отображаться история отправленных заявок. Telegram не предоставляет полный список ранее отправленных заявок, поэтому приложение сможет сохранять только новые заявки, отправленные после включения отслеживания.");
+            builder.setPositiveButton(getString(R.string.OK), null);
+            showDialog(builder.create());
             return;
         }
 
