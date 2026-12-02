@@ -16,6 +16,7 @@ on:
       - main
     paths:
       - ".github/workflows/release.yml"
+      - "TMessagesProj/src/main/java/app/nimarkogram/messenger/preferences/ChatsPreferencesActivity.java"
     tags:
       - "v*"
 
