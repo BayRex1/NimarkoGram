@@ -1,6 +1,8 @@
 name: MofGram Android CI
 
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main, build/seahorse-apk]
   workflow_dispatch:
@@ -62,13 +64,9 @@ jobs:
 
               if [ "$attempt" -lt 3 ]; then
                 echo "Installation failed; removing incomplete SDK downloads before retry."
-                # sdkmanager can leave a truncated archive or a partially extracted
-                # NDK behind after a transient download/unzip failure.
                 rm -rf "$ANDROID_HOME/temp/"*
                 case "$package" in
-                  ndk\;*)
-                    rm -rf "$ANDROID_HOME/ndk/${package#ndk;}"
-                    ;;
+                  ndk\;*) rm -rf "$ANDROID_HOME/ndk/${package#ndk;}" ;;
                 esac
                 sleep 15
               fi
