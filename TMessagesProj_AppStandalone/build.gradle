@@ -166,13 +166,6 @@ android {
 
     defaultConfig.versionCode = Integer.parseInt(APP_VERSION_CODE)
 
-    variantFilter { variant ->
-        def names = variant.flavors*.name
-        if (variant.buildType.name != "release" && !names.contains("afat")) {
-            setIgnore(true)
-        }
-    }
-
     defaultConfig {
         minSdkVersion 24
         targetSdkVersion 36
@@ -212,6 +205,13 @@ if (nimarkoFirebaseEnabled) {
 }
 
 androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        def hasAfat = variant.productFlavors.any { flavor -> flavor.second == "afat" }
+        if (variant.buildType != "release" && !hasAfat) {
+            variant.enable = false
+        }
+    }
+
     onVariants(selector().withBuildType('standalone')) { variant ->
         // AGP 9 removed the legacy applicationVariants API. Configure the
         // output version code through the supported Android Components API.
