@@ -14,6 +14,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Matrix;
 import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
@@ -74,6 +75,7 @@ import org.telegram.ui.ActionBar.ThemeBind;
 import org.telegram.ui.Cells.SharedPhotoVideoCell2;
 import org.telegram.ui.Cells.TextCell;
 import org.telegram.ui.Cells.UserCell;
+import org.telegram.ui.Components.glass.GlassTabView;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundProvider;
@@ -90,6 +92,7 @@ import org.telegram.ui.Stories.StoriesController;
 import org.telegram.ui.Stories.recorder.HintView2;
 
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.function.Consumer;
 
@@ -179,6 +182,17 @@ public class ItemOptions {
     private float translateX, translateY;
     private int dimAlpha;
     private boolean drawScrim = true;
+    private boolean dockRowFeedback;
+    private boolean nativeRowSelectors;
+
+    public ItemOptions useNativeRowSelectors() {
+        nativeRowSelectors = true;
+        return this;
+    }
+
+    public void enableDockRowFeedback() {
+        dockRowFeedback = true;
+    }
 
     private boolean blur;
     private boolean blurForMenu;
@@ -186,6 +200,49 @@ public class ItemOptions {
 
     public ItemOptions setLongPressSelectionEnabled(boolean enabled) {
         longPressSelectionEnabled = enabled;
+        return this;
+    }
+
+    private boolean menuFollowsMovingScrim;
+    public ItemOptions menuFollowsMovingScrim() {
+        this.menuFollowsMovingScrim = true;
+        return this;
+    }
+
+    private void followMovingScrim(float t, RectF scrimViewBounds) {
+        if (!menuFollowsMovingScrim || !allowMoveScrim || actionBarPopupWindow == null) return;
+        final View content = actionBarPopupWindow.getContentView();
+        if (content == null) return;
+        final float appear = Math.max(0f, Math.min(1f, (t - .35f) / .45f));
+        content.setPivotX(0);
+        content.setPivotY(menuAboveScrim ? content.getHeight() : 0);
+        content.setAlpha(appear);
+        final float s = lerp(.94f, 1f, appear);
+        content.setScaleX(s);
+        content.setScaleY(s);
+    }
+
+    private boolean moveScrimNearPlace, menuAboveScrim;
+    public ItemOptions moveScrimNearPlace() {
+        this.moveScrimNearPlace = true;
+        return this;
+    }
+
+    private boolean leaveScrimInPlace;
+    public ItemOptions leaveScrimInPlace() {
+        this.leaveScrimInPlace = true;
+        return this;
+    }
+
+    private int menuGlassRadius;
+    public ItemOptions setMenuGlassRadius(int radius) {
+        this.menuGlassRadius = radius;
+        return this;
+    }
+
+    private float menuGlassShadowAlpha = -1;
+    public ItemOptions setMenuGlassShadowAlpha(float alpha) {
+        this.menuGlassShadowAlpha = alpha;
         return this;
     }
 
@@ -292,6 +349,9 @@ public class ItemOptions {
         lastLayout = new ActionBarPopupWindow.ActionBarPopupWindowLayout(context, R.drawable.popup_fixed_alert4, resourcesProvider, (swipeback ? ActionBarPopupWindow.ActionBarPopupWindowLayout.FLAG_USE_SWIPEBACK : 0) | (shownFromBottom ? ActionBarPopupWindow.ActionBarPopupWindowLayout.FLAG_SHOWN_FROM_BOTTOM : 0) | (!useScrollView ? ActionBarPopupWindow.ActionBarPopupWindowLayout.FLAG_DONT_USE_SCROLLVIEW : 0)) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                if (this == layout && maxWidth > 0) {
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(Math.min(maxWidth, MeasureSpec.getSize(widthMeasureSpec)), MeasureSpec.getMode(widthMeasureSpec));
+                }
                 if (this == layout && maxHeight > 0) {
                     heightMeasureSpec = MeasureSpec.makeMeasureSpec(Math.min(maxHeight, MeasureSpec.getSize(heightMeasureSpec)), MeasureSpec.getMode(heightMeasureSpec));
                 }
@@ -967,6 +1027,22 @@ public class ItemOptions {
         return this;
     }
 
+    public java.util.ArrayList<View> takeItems() {
+        final java.util.ArrayList<View> items = new java.util.ArrayList<>();
+        if (linearLayout != null) {
+            for (int i = 0; i < linearLayout.getChildCount(); ++i) {
+                items.add(linearLayout.getChildAt(i));
+            }
+            linearLayout.removeAllViews();
+        } else {
+            for (int i = 0; i < lastLayout.getItemsCount(); ++i) {
+                items.add(lastLayout.getItemAt(i));
+            }
+            lastLayout.removeInnerViews();
+        }
+        return items;
+    }
+
     public ItemOptions addView(View view, LinearLayout.LayoutParams lp) {
         if (view == null) {
             return this;
@@ -1065,13 +1141,17 @@ public class ItemOptions {
     }
 
     public ItemOptions addText(CharSequence text, int textSizeDp, Typeface typeface, int maxWidth) {
+        return addText(text, TypedValue.COMPLEX_UNIT_DIP, textSizeDp, typeface, maxWidth);
+    }
+
+    public ItemOptions addText(CharSequence text, int unit, float textSize, Typeface typeface, int maxWidth) {
         final TextView textView = new TextView(context) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             }
         };
-        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
+        textView.setTextSize(unit, textSize);
         ThemeBind.textColor(textView, Theme.key_dialogTextBlack, resourcesProvider);
         textView.setPadding(dp(13), dp(8), dp(13), dp(8));
         textView.setText(Emoji.replaceEmoji(text, textView.getPaint().getFontMetricsInt(), false));
@@ -1112,6 +1192,46 @@ public class ItemOptions {
         this.animateToWidth = w;
         this.animateToHeight = h;
         return this;
+    }
+
+    private int moveScrimTop, moveScrimBottom;
+    public ItemOptions setMoveScrimInsets(int top, int bottom) {
+        moveScrimTop = top;
+        moveScrimBottom = bottom;
+        return this;
+    }
+
+    private ArrayList<View> occluders;
+    private ArrayList<View> overlays;
+
+    private static void collectOccluders(View view, ArrayList<View> occluders, ArrayList<View> overlays) {
+        if (view.getVisibility() != View.VISIBLE) return;
+        if (view instanceof ScrimOccluder) occluders.add(view);
+        if (view instanceof ScrimOverlay) overlays.add(view);
+        if (view instanceof ViewGroup) {
+            final ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) collectOccluders(group.getChildAt(i), occluders, overlays);
+        }
+    }
+
+    private boolean moveScrimOpaque;
+    public ItemOptions setMoveScrimOpaque() {
+        this.moveScrimOpaque = true;
+        return this;
+    }
+
+    private float moveScrimScale = 1f;
+    public ItemOptions setMoveScrimScale(float scale) {
+        this.moveScrimScale = scale;
+        return this;
+    }
+
+    private void setScrimHidden(boolean hidden) {
+        if (scrimView instanceof ScrimView) {
+            ((ScrimView) scrimView).setScrimHidden(hidden);
+        } else {
+            scrimView.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+        }
     }
 
     private boolean hideScrimUnder;
@@ -1165,6 +1285,13 @@ public class ItemOptions {
         return this;
     }
 
+    private ViewGroup visibleGlassControls;
+
+    public ItemOptions keepGlassControlsVisible(ViewGroup group) {
+        visibleGlassControls = group;
+        return this;
+    }
+
     public ItemOptions setDrawScrim(boolean draw) {
         this.drawScrim = draw;
         return this;
@@ -1185,6 +1312,12 @@ public class ItemOptions {
     private boolean forceBottom;
     public ItemOptions forceBottom(boolean force) {
         forceBottom = force;
+        return this;
+    }
+
+    private int maxWidth;
+    public ItemOptions setMaxWidth(int px) {
+        this.maxWidth = px;
         return this;
     }
 
@@ -1317,6 +1450,7 @@ public class ItemOptions {
 
     public void setupSelectors() {
         if (layout == null) return;
+        final int r = menuGlassRadius > 0 ? Math.round(menuGlassRadius / AndroidUtilities.density) : 12;
 
         for (int j = 0; j < layout.getChildCount(); ++j) {
             View child = j == layout.getChildCount() - 1 ? lastLayout : layout.getChildAt(j);
@@ -1324,30 +1458,51 @@ public class ItemOptions {
                 ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout = (ActionBarPopupWindow.ActionBarPopupWindowLayout) child;
                 if (popupLayout.getItemsCount() <= 0)
                     continue;
+                if (nativeRowSelectors) {
+                    for (int i = 0; i < popupLayout.getItemsCount(); i++) {
+                        if (popupLayout.getItemAt(i) instanceof ActionBarMenuSubItem row) {
+                            row.useNativeSelector();
+                        }
+                    }
+                }
                 final View first = popupLayout.getItemAt(0);
                 final View last = popupLayout.getItemAt(popupLayout.getItemsCount() - 1);
                 if (first instanceof ActionBarMenuSubItem) {
-                    ((ActionBarMenuSubItem) first).updateSelectorBackground(true, first == last, 12);
+                    ((ActionBarMenuSubItem) first).updateSelectorBackground(true, first == last, r);
                 } else if ((first instanceof MessagePreviewView.ToggleButton || first instanceof FrameLayout || first != null && first.getBackground() instanceof RippleDrawable)
-                        && !roundSmoothSelector(first, 12, first == last ? 12 : 0)) {
-                    ThemeBind.selectorBackground(first, Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_dialogButtonSelector, resourcesProvider), 12, first == last ? 12 : 0), null, ThemeBind.of(Theme.key_dialogButtonSelector), resourcesProvider);
+                        && !roundSelector(first, r, first == last ? r : 0)) {
+                    ThemeBind.selectorBackground(first, Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_dialogButtonSelector, resourcesProvider), r, first == last ? r : 0), null, ThemeBind.of(Theme.key_dialogButtonSelector), resourcesProvider);
                 }
                 if (last instanceof ActionBarMenuSubItem) {
-                    ((ActionBarMenuSubItem) last).updateSelectorBackground(last == first, true, 12);
+                    ((ActionBarMenuSubItem) last).updateSelectorBackground(last == first, true, r);
                 } else if ((last instanceof MessagePreviewView.ToggleButton || last instanceof FrameLayout || last != null && last.getBackground() instanceof RippleDrawable)
-                        && !roundSmoothSelector(last, first == last ? 12 : 0, 12)) {
-                    ThemeBind.selectorBackground(last, Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_dialogButtonSelector, resourcesProvider), first == last ? 12 : 0, 12), null, ThemeBind.of(Theme.key_dialogButtonSelector), resourcesProvider);
+                        && !roundSelector(last, first == last ? r : 0, r)) {
+                    ThemeBind.selectorBackground(last, Theme.createRadSelectorDrawable(Theme.getColor(Theme.key_dialogButtonSelector, resourcesProvider), first == last ? r : 0, r), null, ThemeBind.of(Theme.key_dialogButtonSelector), resourcesProvider);
                 }
             }
         }
     }
-    private static boolean roundSmoothSelector(View view, int top, int bottom) {
-        if (view == null || !(view.getBackground() instanceof SmoothRippleDrawable)) return false;
-        SmoothRippleDrawable selector = (SmoothRippleDrawable) view.getBackground();
+    private boolean roundSelector(View view, int top, int bottom) {
+        if (view == null || !(view.getBackground() instanceof RippleDrawable selector)
+                || !nativeRowSelectors && !(selector instanceof SmoothRippleDrawable)) return false;
         if (!(selector.findDrawableByLayerId(android.R.id.mask) instanceof Theme.RippleRadMaskDrawable)) return false;
         Theme.setMaskDrawableRad(selector, top, bottom);
         return true;
     }
+    private void applyDockRowFeedback(View view) {
+        if (view.isClickable() && view.isEnabled()) {
+            if (view instanceof ActionBarMenuSubItem row) {
+                row.setSelectorColorKey(Theme.key_actionBarDefaultSubmenuItem, .18f);
+            } else if (view.getBackground() instanceof SmoothRippleDrawable selector) {
+                Theme.setSelectorDrawableColor(selector,
+                        Theme.multAlpha(Theme.getColor(Theme.key_actionBarDefaultSubmenuItem, resourcesProvider), .18f), true);
+            }
+        }
+        if (view instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) applyDockRowFeedback(group.getChildAt(i));
+        }
+    }
+
     private boolean offsetByContainer;
     public ItemOptions offsetByContainer() {
         this.offsetByContainer = true;
@@ -1363,6 +1518,7 @@ public class ItemOptions {
         }
 
         setupSelectors();
+        if (dockRowFeedback) applyDockRowFeedback(layout);
 
         if (fixedWidthDp > 0) {
             for (int j = 0; j < layout.getChildCount() - 1; ++j) {
@@ -1387,7 +1543,7 @@ public class ItemOptions {
             }
         }
 
-        if (showHeaderMenuOverlay()) return this;
+        if (showInMenuOverlay() || showHeaderMenuOverlay()) return this;
         if ((blur || blurForMenu) && scrimBlur3SourceBitmap == null) {
             scrimBlur3SourceBitmap = new GlassSourceBitmap();
         }
@@ -1425,6 +1581,13 @@ public class ItemOptions {
             x = point[0] = 0;
         }
 
+        occluders = null;
+        overlays = null;
+        if (fragment != null && fragment.clipsScrimUnderOccluders() && container.getRootView() != null) {
+            occluders = new ArrayList<>();
+            overlays = new ArrayList<>();
+            collectOccluders(container.getRootView(), occluders, overlays);
+        }
         if (dimAlpha > 0 || blur || blurForMenu) {
             DimView dimViewLocal = dimView = new DimView(context);
             preDrawListener = dimViewLocal;
@@ -1434,7 +1597,7 @@ public class ItemOptions {
             container.addView(dimView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
             dimView.setProgress(0);
             if (hideScrimUnder) {
-                scrimView.setVisibility(View.INVISIBLE);
+                setScrimHidden(true);
             }
             if (dimAnimator != null) {
                 dimAnimator.cancel();
@@ -1446,6 +1609,7 @@ public class ItemOptions {
                 if (dimView != null) {
                     dimView.setProgress(t);
                 }
+                followMovingScrim(t, scrimViewBounds);
             });
             dimAnimator.addListener(new AnimatorListenerAdapter() {
                 @Override
@@ -1454,6 +1618,7 @@ public class ItemOptions {
                         dimView.setProgress(1);
                         dimView.invalidate();
                     }
+                    followMovingScrim(1f, scrimViewBounds);
                     dimAnimator = null;
                 }
             });
@@ -1511,6 +1676,10 @@ public class ItemOptions {
         actionBarPopupWindow.setFocusable(!dontFocus);
         actionBarPopupWindow.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         actionBarPopupWindow.setAnimationStyle(R.style.PopupContextAnimation);
+        if (menuFollowsMovingScrim && allowMoveScrim) {
+            actionBarPopupWindow.setAnimationStyle(0);
+            actionBarPopupWindow.setAnimationEnabled(false);
+        }
         if (allowShowingOnTopOfKeyboard) {
             actionBarPopupWindow.setInputMethodMode(ActionBarPopupWindow.INPUT_METHOD_NOT_NEEDED);
             actionBarPopupWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED);
@@ -1598,9 +1767,28 @@ public class ItemOptions {
 //            } else {
 //                dimView.moveToY = point[1];
 //            }
-            dimView.moveToY = (container.getHeight() - (layout.getMeasuredHeight() + scrimViewBounds.bottom)) / 2f;
-            Y = (int) (dimView.moveToY + scrimViewBounds.bottom);
-            X = (int) (dimView.moveToX + scrimViewBounds.right - layout.getMeasuredWidth() + dp(4));
+            final float scrimBottom = scrimViewBounds.bottom * moveScrimScale;
+            final float scrimRight = scrimViewBounds.right * (1f + moveScrimScale) / 2f;
+            dimView.moveToY = moveScrimTop + (container.getHeight() - moveScrimTop - moveScrimBottom - (layout.getMeasuredHeight() + scrimBottom)) / 2f;
+            menuAboveScrim = false;
+            if (moveScrimNearPlace) {
+                final float menuHeight = layout.getMeasuredHeight();
+                final float limitTop = moveScrimTop, limitBottom = container.getHeight() - moveScrimBottom;
+                final float cardTop = point[1], cardBottom = cardTop + scrimBottom;
+                final boolean cardFits = cardTop >= limitTop && cardBottom <= limitBottom;
+                if (cardFits && cardBottom + menuHeight <= limitBottom) {
+                    dimView.moveToY = cardTop;
+                } else if (cardFits && cardTop - menuHeight >= limitTop) {
+                    dimView.moveToY = cardTop;
+                    menuAboveScrim = true;
+                } else {
+                    final float maxTop = limitBottom - (menuHeight + scrimBottom);
+                    if (maxTop >= limitTop) dimView.moveToY = Math.max(limitTop, Math.min(maxTop, cardTop));
+                }
+            }
+            if (menuAboveScrim && swipeback && !overridenSwipebackGravity && lastLayout != null) lastLayout.swipeBackGravityBottom = true;
+            Y = (int) (menuAboveScrim ? dimView.moveToY - layout.getMeasuredHeight() : dimView.moveToY + scrimBottom);
+            X = (int) (dimView.moveToX + scrimRight - layout.getMeasuredWidth() + dp(4));
             if (allowMoveScrimGravity == Gravity.LEFT) {
                 X = (int) (dimView.moveToX - dp(8));
             }
@@ -1623,10 +1811,29 @@ public class ItemOptions {
                 .setColorProvider(BlurredBackgroundProviderImpl.scrimMenuBackground(resourcesProvider))
                 .setPadding(dp(8))
                 .setHasPadding(true)
-                .setRadius(dp(12));
+                .setRadius(menuGlassRadius > 0 ? menuGlassRadius : dp(12));
+            if (menuGlassShadowAlpha >= 0) bg.setShadowAlpha(menuGlassShadowAlpha);
 
             bg.setSourceOffset(X + this.translateX, Y + this.translateY);
-            layout.setBackground(bg);
+            if (layout != lastLayout && layout instanceof LinearLayout && ((LinearLayout) layout).getChildCount() > 1) {
+                final float ox = X + this.translateX, oy = Y + this.translateY;
+                for (int i = 0; i < layout.getChildCount(); i++) {
+                    final View island = layout.getChildAt(i);
+                    if (!(island instanceof ActionBarPopupWindow.ActionBarPopupWindowLayout)) continue;
+                    final BlurredBackgroundDrawable ib = new BlurredBackgroundDrawableViewFactory(scrimBlur3SourceBitmap)
+                        .create(island, true)
+                        .setColorProvider(BlurredBackgroundProviderImpl.scrimMenuBackground(resourcesProvider))
+                        .setPadding(dp(8))
+                        .setHasPadding(true)
+                        .setRadius(menuGlassRadius > 0 ? menuGlassRadius : dp(12));
+                    if (menuGlassShadowAlpha >= 0) ib.setShadowAlpha(menuGlassShadowAlpha);
+                    ib.setSourceOffset(ox + island.getLeft(), oy + island.getTop());
+                    island.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, obm) -> ib.setSourceOffset(ox + l, oy + t));
+                    island.setBackground(ib);
+                }
+            } else {
+                layout.setBackground(bg);
+            }
         }
 
         actionBarPopupWindow.setScaleOut(scaleOut);
@@ -1636,6 +1843,11 @@ public class ItemOptions {
             (int) (offsetX = (X + this.translateX)),
             (int) (offsetY = (Y + this.translateY))
         );
+        followMovingScrim(dimAnimator != null ? (float) dimAnimator.getAnimatedValue() : 1f, null);
+        if (menuFollowsMovingScrim && allowMoveScrim) {
+            actionBarPopupWindow.setAnimationEnabled(true);
+            actionBarPopupWindow.setDismissAnimationDuration(120);
+        }
 
         if (longPressSelectionEnabled) {
             installHoverReleaseListener();
@@ -1664,6 +1876,18 @@ public class ItemOptions {
                 || shownFromBottom || forceTop && !bound || forceBottom || needsFocus || dontFocus || hideScrimUnder
                 || gravity != Gravity.RIGHT || ignoreX || offsetByContainer) return false;
         final ActionBarPopupWindow.ActionBarPopupWindowLayout content = (ActionBarPopupWindow.ActionBarPopupWindowLayout) layout;
+        return showOwnedMenuOverlay(source, content, (closed, request) -> bound
+                ? org.telegram.ui.ActionBar.HeaderMenuOverlay.openItemOptions(scrimView, content, closed, request)
+                : ((ActionBarMenuItem) scrimView).openItemOptionsOverlay(content, closed, request), true);
+    }
+
+    private interface OwnedMenuOpener {
+        SimpleActionBarMenuOverlay.MenuSession open(Runnable closed, org.telegram.ui.ActionBar.MenuOverlayHost.SourceGuard request);
+    }
+
+    private boolean showOwnedMenuOverlay(org.telegram.ui.ActionBar.MenuOverlayHost.SourceGuard source,
+                                         ActionBarPopupWindow.ActionBarPopupWindowLayout content,
+                                         OwnedMenuOpener opener, boolean cancelTouch) {
         final Object token = new Object();
         headerMenuToken = token;
         try {
@@ -1674,9 +1898,7 @@ public class ItemOptions {
                 notifyDismissListener();
             };
             final org.telegram.ui.ActionBar.MenuOverlayHost.SourceGuard request = () -> headerMenuToken == token && source.isCurrent();
-            final SimpleActionBarMenuOverlay.MenuSession session = bound
-                    ? org.telegram.ui.ActionBar.HeaderMenuOverlay.openItemOptions(scrimView, content, completed, request)
-                    : ((ActionBarMenuItem) scrimView).openItemOptionsOverlay(content, completed, request);
+            final SimpleActionBarMenuOverlay.MenuSession session = opener.open(completed, request);
             if (session == null) {
                 if (headerMenuToken != token) return true;
                 if (!source.isCurrent()) {
@@ -1694,7 +1916,7 @@ public class ItemOptions {
                     else if (minWidthDp > 0) child.setMinimumWidth(dp(minWidthDp));
                 }
                 content.requestLayout();
-                if (!longPressSelectionEnabled) {
+                if (cancelTouch && !longPressSelectionEnabled) {
                     if (fragment != null && fragment.getFragmentView() != null) {
                         fragment.getFragmentView().getRootView().dispatchTouchEvent(AndroidUtilities.emptyMotionEvent());
                     } else if (container != null) {
@@ -1974,18 +2196,29 @@ public class ItemOptions {
     }
 
     private ValueAnimator dimAnimator;
+    private Runnable onScrimReturn;
+
+    public ItemOptions setOnScrimReturn(Runnable action) {
+        if (dimView == null || !hideScrimUnder) return setOnDismiss(action);
+        onScrimReturn = action;
+        return this;
+    }
+
     private void dismissDim(ViewGroup container) {
         if (dimView == null) {
             return;
         }
         DimView dimViewFinal = dimView;
         dimView = null;
+        final Runnable returned = onScrimReturn;
+        onScrimReturn = null;
         dimViewFinal.blurCaptureActive = false;
         dimViewFinal.restoreBlurAnchor();
         final ViewTreeObserver observer = preDrawObserver;
         final ViewTreeObserver.OnPreDrawListener listener = preDrawListener;
         preDrawObserver = null;
         preDrawListener = null;
+        dimViewFinal.leaving = leaveScrimInPlace && allowMoveScrim;
         if (dimAnimator != null) {
             dimAnimator.cancel();
         }
@@ -2006,14 +2239,21 @@ public class ItemOptions {
                     observer.removeOnPreDrawListener(listener);
                 }
                 if (hideScrimUnder) {
-                    scrimView.setVisibility(View.VISIBLE);
+                    setScrimHidden(false);
                     if (scrimView instanceof GiftSheet.GiftCell) {
                         ((GiftSheet.GiftCell) scrimView).invalidateCustom();
                     }
                 }
+                if (returned != null) returned.run();
             }
         });
-        if (allowMoveScrim) {
+        if (dimViewFinal.leaving) {
+            dimAnimator.setDuration(220);
+            dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT);
+        } else if (allowMoveScrim && menuFollowsMovingScrim) {
+            dimAnimator.setDuration(250);
+            dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT);
+        } else if (allowMoveScrim) {
             dimAnimator.setDuration(380);
             dimAnimator.setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT);
         } else {
@@ -2029,6 +2269,33 @@ public class ItemOptions {
     public boolean isShown() {
         return headerMenuSession != null && headerMenuSession.isShown()
                 || actionBarPopupWindow != null && actionBarPopupWindow.isShowing();
+    }
+
+    private SimpleActionBarMenuOverlay menuOverlay;
+    private org.telegram.ui.ActionBar.MenuOverlayHost menuOverlayHost;
+
+    public ItemOptions setMenuOverlay(SimpleActionBarMenuOverlay overlay, org.telegram.ui.ActionBar.MenuOverlayHost host) {
+        if (this.menuOverlay != overlay || this.menuOverlayHost != host) {
+            this.menuOverlay = overlay;
+            this.menuOverlayHost = host;
+            closeHeaderMenuOverlay();
+        }
+        return this;
+    }
+
+    private boolean showInMenuOverlay() {
+        final SimpleActionBarMenuOverlay overlay = menuOverlay;
+        final org.telegram.ui.ActionBar.MenuOverlayHost host = menuOverlayHost;
+        if (overlay == null || host == null || layout != lastLayout || swipeback) return false;
+        final org.telegram.ui.ActionBar.MenuOverlayHost.SourceGuard source =
+                new org.telegram.ui.ActionBar.MenuOverlayHost.SourceState(host, host.getMenuHostView(), logicalSourceFragment);
+        if (!source.isCurrent()) {
+            notifyDismissListener();
+            return true;
+        }
+        final ActionBarPopupWindow.ActionBarPopupWindowLayout content = lastLayout;
+        return showOwnedMenuOverlay(source, content,
+                (closed, request) -> overlay.openOwned(host, content, closed, request), false);
     }
 
     public ItemOptions setOnDismiss(Runnable dismissListener) {
@@ -2231,6 +2498,7 @@ public class ItemOptions {
         cancelHover();
         if (hoverReleaseListener != null && scrimView != null) {
             scrimView.setOnTouchListener(null);
+            clearDockPress();
             if (scrimView.getParent() != null) {
                 scrimView.getParent().requestDisallowInterceptTouchEvent(false);
             }
@@ -2243,9 +2511,16 @@ public class ItemOptions {
         }
     }
 
+    private void clearDockPress() {
+        if ((dockRowFeedback || nativeRowSelectors) && scrimView instanceof GlassTabView tab) {
+            tab.setPressed(false);
+        }
+    }
+
     private void updateHover(int rawX, int rawY) {
         View hit = findItemAt(layout, rawX, rawY);
         if (hit != null) {
+            clearDockPress();
             hit.getLocationOnScreen(hoverLoc);
             hit.drawableHotspotChanged(rawX - hoverLoc[0], rawY - hoverLoc[1]);
         }
@@ -2253,11 +2528,11 @@ public class ItemOptions {
             if (hoveredItem != null) hoveredItem.setPressed(false);
             hoveredItem = hit;
             if (hoveredItem != null) {
-                registerHoverFeedback(hit);
+                if (!nativeRowSelectors) registerHoverFeedback(hit);
                 hoveredItem.setPressed(true);
             }
         }
-        blendHoverFeedback(hit, rawY);
+        if (!nativeRowSelectors) blendHoverFeedback(hit, rawY);
     }
     private void blendHoverFeedback(View hit, int rawY) {
         View neighbor = null;
@@ -2280,6 +2555,7 @@ public class ItemOptions {
                     if (distance > 0 && distance <= (hit.getHeight() + candidate.getHeight()) * .5f + dp(2)) {
                         neighbor = candidate;
                         share = Math.max(0f, Math.min(1f, Math.abs(rawY - center) / distance));
+                        if (dockRowFeedback) share *= .65f;
                     }
                 }
             }
@@ -2370,6 +2646,8 @@ public class ItemOptions {
     }
 
     public class DimView extends View implements ViewTreeObserver.OnPreDrawListener {
+
+        boolean leaving;
         private ViewTreeObserver ownerObserver;
         private void stopObservingOwner() {
             final ViewTreeObserver oldObserver = ownerObserver;
@@ -2472,6 +2750,9 @@ public class ItemOptions {
                     blurHiddenAnchorAlpha = anchorAlpha;
                     scrimView.setAlpha(0.0f);
                 }
+                ViewGroup controls = visibleGlassControls;
+                float controlsAlpha = controls == null ? 0f : controls.getAlpha();
+                if (controls != null) controls.setAlpha(0f);
                 try {
                     ScrimOptions.makeGlobalBlurBitmaps(pointContainer, (bitmapBg, bitmapOptions) -> {
                         if (blurHiddenAnchor == scrimView) {
@@ -2495,7 +2776,50 @@ public class ItemOptions {
                 } catch (RuntimeException | OutOfMemoryError e) {
                     restoreBlurAnchor();
                     FileLog.e(e);
+                } finally {
+                    if (controls != null) controls.setAlpha(controlsAlpha);
                 }
+            }
+        }
+
+        private final Path occlusionPath = new Path();
+        private final int[] occluderLocation = new int[2], dimLocation = new int[2];
+
+        private void drawOverlays(Canvas canvas, float x, float y, float scale) {
+            final float alpha = 1f - dimProgress;
+            if (overlays == null || overlays.isEmpty() || alpha <= 0) return;
+            getLocationInWindow(dimLocation);
+            canvas.save();
+            canvas.clipRect(0, 0, scrimView.getWidth(), scrimView.getHeight());
+            canvas.scale(1f / scale, 1f / scale, scrimView.getWidth() / 2f, 0);
+            canvas.translate(-x, -y);
+            for (View overlay : overlays) {
+                if (!overlay.isShown() || overlay.getAlpha() <= 0) continue;
+                overlay.getLocationInWindow(occluderLocation);
+                canvas.save();
+                canvas.translate(occluderLocation[0] - dimLocation[0], occluderLocation[1] - dimLocation[1]);
+                canvas.saveLayerAlpha(0, 0, overlay.getWidth(), overlay.getHeight(), (int) (0xFF * alpha * overlay.getAlpha()));
+                overlay.draw(canvas);
+                canvas.restore();
+                canvas.restore();
+            }
+            canvas.restore();
+        }
+
+        private void clipOutOccluders(Canvas canvas) {
+            occlusionPath.rewind();
+            getLocationInWindow(dimLocation);
+            for (View occluder : occluders) {
+                if (!occluder.isShown() || occluder.getAlpha() <= 0) continue;
+                occluder.getLocationInWindow(occluderLocation);
+                final float dx = occluderLocation[0] - dimLocation[0], dy = occluderLocation[1] - dimLocation[1];
+                ((ScrimOccluder) occluder).getScrimOcclusions(shape -> occlusionPath.addPath(shape, dx, dy));
+            }
+            if (occlusionPath.isEmpty()) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                canvas.clipOutPath(occlusionPath);
+            } else {
+                canvas.clipPath(occlusionPath, android.graphics.Region.Op.DIFFERENCE);
             }
         }
 
@@ -2508,10 +2832,45 @@ public class ItemOptions {
             }
         }
 
+        private final Matrix controlsMatrix = visibleGlassControls == null ? null : new Matrix();
+        private final Matrix rootToBackdrop = visibleGlassControls == null ? null : new Matrix();
+
+        private boolean localToRoot(View view, Matrix transform) {
+            transform.reset();
+            View root = getRootView();
+            while (view != root) {
+                if (!(view.getParent() instanceof View parent) || view.getVisibility() != VISIBLE || view.getAlpha() <= 0f) return false;
+                transform.postConcat(view.getMatrix());
+                transform.postTranslate(view.getLeft() - parent.getScrollX(), view.getTop() - parent.getScrollY());
+                view = parent;
+            }
+            return true;
+        }
+
+        private boolean glassControlsPath() {
+            if (controlsMatrix == null || visibleGlassControls == null || !localToRoot(this, rootToBackdrop) || !rootToBackdrop.invert(rootToBackdrop)) return false;
+            occlusionPath.rewind();
+            for (int i = 0; i < visibleGlassControls.getChildCount(); i++) {
+                View control = visibleGlassControls.getChildAt(i);
+                if (control.getBackground() instanceof BlurredBackgroundDrawable glass && localToRoot(control, controlsMatrix)) {
+                    controlsMatrix.postConcat(rootToBackdrop);
+                    occlusionPath.addPath(glass.getPath(), controlsMatrix);
+                }
+            }
+            return !occlusionPath.isEmpty();
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
 
+            boolean keepControls = glassControlsPath();
+            int backdropSave = 0;
+            if (keepControls) {
+                backdropSave = canvas.save();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) canvas.clipOutPath(occlusionPath);
+                else canvas.clipPath(occlusionPath, android.graphics.Region.Op.DIFFERENCE);
+            }
             if (blurBitmap != null) {
                 canvas.save();
                 final float scale = Math.max((float) getWidth() / blurBitmap.getWidth(), (float) getHeight() / blurBitmap.getHeight());
@@ -2521,6 +2880,10 @@ public class ItemOptions {
                 canvas.restore();
             } else {
                 canvas.drawColor(Theme.multAlpha(dim, dimProgress));
+            }
+
+            if (keepControls) {
+                canvas.restoreToCount(backdropSave);
             }
 
             if (!drawScrim) {
@@ -2565,18 +2928,33 @@ public class ItemOptions {
                 canvas.restore();
             } else if (scrimView != null && scrimView.getParent() instanceof View) {
                 canvas.save();
-                if (clipTop < 1 || clipBottom != 0) {
+                if (occluders != null) {
+                    clipOutOccluders(canvas);
+                } else if (clipTop < 1 || clipBottom != 0) {
                     if (allowMoveScrim) {
                         canvas.clipRect(-viewAdditionalOffsets.left, lerp(-viewAdditionalOffsets.top + point[1] - clipTop * (blur ? 1.0f - dimProgress : 1.0f) + 1, 0, dimProgress), getMeasuredWidth() + viewAdditionalOffsets.right, getMeasuredHeight() + viewAdditionalOffsets.bottom - clipBottom * (1f - dimProgress));
                     } else {
                         canvas.clipRect(-viewAdditionalOffsets.left, -viewAdditionalOffsets.top + point[1] - clipTop * (blur ? 1.0f - dimProgress : 1.0f) + 1, getMeasuredWidth() + viewAdditionalOffsets.right, getMeasuredHeight() + viewAdditionalOffsets.bottom);
                     }
                 }
-                final float moveProgress = dimProgress;
+                final float moveProgress = leaving ? 1f : dimProgress;
+                if (leaving) {
+                    canvas.saveLayerAlpha(-viewAdditionalOffsets.left, -viewAdditionalOffsets.top, getWidth() + viewAdditionalOffsets.right, getHeight() + viewAdditionalOffsets.bottom, (int) (0xFF * dimProgress));
+                }
+                final float scrimX, scrimY, scrimScale;
                 if (allowMoveScrim) {
                     getPointOnScreen(scrimView, pointContainer, point);
-                    canvas.translate(lerp(point[0], moveToX, moveProgress), lerp(point[1], moveToY, moveProgress));
+                    scrimX = lerp(point[0], moveToX, moveProgress);
+                    scrimY = lerp(point[1], moveToY, moveProgress);
+                    scrimScale = lerp(1f, moveScrimScale, moveProgress);
+                    canvas.translate(scrimX, scrimY);
+                    if (scrimScale != 1f) {
+                        canvas.scale(scrimScale, scrimScale, scrimView.getWidth() / 2f, 0);
+                    }
                 } else {
+                    scrimX = point[0];
+                    scrimY = point[1];
+                    scrimScale = 1f;
                     canvas.translate(point[0], point[1]);
                 }
 
@@ -2605,7 +2983,7 @@ public class ItemOptions {
                             scrimView.getHeight() + viewAdditionalOffsets.bottom
                         );
                     }
-                    scrimViewBackground.setAlpha((int) (0xFF * dimProgress));
+                    scrimViewBackground.setAlpha((int) (0xFF * (leaving ? 1f : dimProgress)));
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && scrimViewBackground instanceof ShapeDrawable) {
                         final Paint paint = ((ShapeDrawable) scrimViewBackground).getPaint();
                         paint.setShadowLayer(
@@ -2630,7 +3008,7 @@ public class ItemOptions {
                         -viewAdditionalOffsets.left + bounds.right - scrimViewPadding * dimProgress,
                         -viewAdditionalOffsets.top + bounds.bottom - scrimViewPadding * dimProgress
                     );
-                    clipPath.addRoundRect(AndroidUtilities.rectTmp, scrimViewRoundRadius * dimProgress, scrimViewRoundRadius * dimProgress, Path.Direction.CW);
+                    clipPath.addRoundRect(AndroidUtilities.rectTmp, scrimViewRoundRadius * (leaving ? 1f : dimProgress), scrimViewRoundRadius * (leaving ? 1f : dimProgress), Path.Direction.CW);
                     canvas.clipPath(clipPath);
                 }
                 if (scrimView instanceof SharedPhotoVideoCell2) {
@@ -2654,7 +3032,7 @@ public class ItemOptions {
                         canvas.restore();
                     }
                 } else {
-                    if (allowMoveScrim) {
+                    if (allowMoveScrim && !moveScrimOpaque) {
                         canvas.saveLayerAlpha(0, 0, scrimView.getWidth(), scrimView.getHeight(), (int) (0xFF * dimProgress), Canvas.ALL_SAVE_FLAG);
                     } else {
                         canvas.save();
@@ -2667,12 +3045,27 @@ public class ItemOptions {
                     }
                     canvas.restore();
                 }
+                drawOverlays(canvas, scrimX, scrimY, scrimScale);
+                if (leaving) canvas.restore();
                 canvas.restore();
             }
         }
     }
 
+    public interface ScrimOccluder {
+        void getScrimOcclusions(Utilities.Callback<Path> shapes);
+    }
+
+    public interface ScrimOverlay {
+    }
+
     public static interface ScrimView {
+        default void setScrimHidden(boolean hidden) {
+            if (this instanceof View) {
+                ((View) this).setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+            }
+        }
+
         default void drawScrim(Canvas canvas, float progress) {
             if (this instanceof View) {
                 ((View) this).draw(canvas);

@@ -69,6 +69,7 @@ import me.vkryl.android.animator.FactorAnimator;
 
 public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, FactorAnimator.Target, Theme.Colorable {
     private final TextView textView;
+    private TextView newsLabel;
     private final RLottieImageView imageView;
     private BackupImageView backupImageView;
     private Theme.ResourcesProvider resourcesProvider;
@@ -104,14 +105,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
         imageView.setColorFilter(new PorterDuffColorFilter(Color.BLACK, PorterDuff.Mode.SRC_IN));
 
-        textView = new TextView(context);
-        textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
-        textView.setSingleLine();
-        textView.setLines(1);
-        textView.setEllipsize(TextUtils.TruncateAt.END);
-        textView.setTypeface(AndroidUtilities.bold());
-        textView.setGravity(Gravity.CENTER);
-
+        textView = createLabel();
         defaultTextPaint = new TextPaint(textView.getPaint());
         addView(textView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 28.33f, 0, 0));
 
@@ -121,6 +115,40 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         counter.setGravity(Gravity.CENTER);
         counter.setTextColor(Color.WHITE);
         counter.setTextSize(dp(10));
+    }
+
+    private TextView createLabel() {
+        TextView label = new TextView(getContext());
+        label.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+        label.setSingleLine();
+        label.setLines(1);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setTypeface(AndroidUtilities.bold());
+        label.setGravity(Gravity.CENTER);
+        return label;
+    }
+
+    public void setSourceLabels(String feed, String news) {
+        if (newsLabel == null) {
+            newsLabel = createLabel();
+            newsLabel.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            textView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            newsLabel.setTypeface(textView.getTypeface());
+            newsLabel.setTextColor(textView.getCurrentTextColor());
+            newsLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, textView.getTextSize());
+            newsLabel.setVisibility(textView.getVisibility());
+            newsLabel.setTranslationX(textView.getTranslationX());
+            addView(newsLabel, new LayoutParams((LayoutParams) textView.getLayoutParams()));
+        }
+        if (!TextUtils.equals(textView.getText(), feed)) textView.setText(feed);
+        if (!TextUtils.equals(newsLabel.getText(), news)) newsLabel.setText(news);
+    }
+
+    public void setSourceLabelProgress(float position) {
+        if (newsLabel == null) return;
+        float news = MathUtils.clamp(position, 0f, 1f);
+        textView.setAlpha(1f - news);
+        newsLabel.setAlpha(news);
     }
 
     private boolean hasVisualWidth;
@@ -145,6 +173,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             final float offset = (visualWidth - getMeasuredWidth()) / 2f;
             imageView.setTranslationX(offset);
             textView.setTranslationX(offset);
+            if (newsLabel != null) newsLabel.setTranslationX(offset);
             if (backupImageView != null) {
                 backupImageView.setTranslationX(offset);
             }
@@ -185,10 +214,9 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
     @Override
     protected void dispatchDraw(@NonNull Canvas canvas) {
-        if (!SharedConfig.animationsEnabled()
-                || (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled())) {
-            finishPackSelection();
-        }
+        final boolean skipAnimation = !SharedConfig.animationsEnabled()
+                || (Build.VERSION.SDK_INT >= 26 && !ValueAnimator.areAnimatorsEnabled());
+        if (skipAnimation) finishPackSelection();
         final float viewWidth = hasVisualWidth ? visualWidth : getWidth();
         final float selectedFactor = selectorAnimator.getFactor();
         if (selectedFactor > 0 && !skipDrawSelector) {
@@ -281,6 +309,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         checkPlayAnimation(animateSelection);
 
         textView.setTypeface(selected ? AndroidUtilities.getTypeface(AndroidUtilities.TYPEFACE_ROBOTO_EXTRA_BOLD) : AndroidUtilities.bold());
+        if (newsLabel != null) newsLabel.setTypeface(textView.getTypeface());
         if (changed && selected && animated) {
             sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
         }
@@ -315,6 +344,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         }
         imageView.setColorFilter(filter);
         textView.setTextColor(colorText);
+        if (newsLabel != null) newsLabel.setTextColor(colorText);
     }
 
     @Override
@@ -343,6 +373,9 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private boolean lastIsSelected;
     private int lastIconAnimationRaw;
     private long lastBotIconId;
+    private boolean iconJumpsWithoutAnimation;
+    private boolean iconAtRest;
+    private boolean restingSelected;
 
     private int lastIconReplacement;
     private Resources lastIconReplacementResources;
@@ -397,7 +430,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                         resources.getDrawable(replacementIcon, getContext().getTheme()).mutate(),
                         (int) Math.ceil(24f * resources.getDisplayMetrics().density),
                         !isMainTab || tabAnimation != TabAnimation.CONTACTS && tabAnimation != TabAnimation.CALLS
-                                && tabAnimation != TabAnimation.CHATS && tabAnimation != TabAnimation.SETTINGS);
+                                && tabAnimation != TabAnimation.CHATS && tabAnimation != TabAnimation.NEWS
+                                && tabAnimation != TabAnimation.SETTINGS);
                 imageView.setImageDrawable(packIconDrawable);
                 lastIconReplacement = replacementIcon;
                 lastIconReplacementResources = resources;
@@ -426,6 +460,12 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             applyColors();
             return;
         }
+
+        if (!animated && iconJumpsWithoutAnimation) {
+            showIconStateNow(isSelected);
+            return;
+        }
+        iconAtRest = false;
 
         final int animationToSet = isSelected ?
             tabAnimation.iconToFilled : tabAnimation.iconToOutline;
@@ -511,6 +551,40 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         }
     }
 
+    private void showIconStateNow(boolean selected) {
+        final RLottieDrawable shown = imageView.getAnimatedDrawable();
+        if (iconAtRest && restingSelected == selected && shown != null && !shown.isRunning()) {
+            imageView.stopAnimation();
+            return;
+        }
+        final int res = selected ? tabAnimation.iconToFilled : tabAnimation.iconToOutline;
+        imageView.clearAnimationDrawable();
+        imageView.setAnimation(res, 24, 24);
+        imageView.stopAnimation();
+        final RLottieDrawable drawable = imageView.getAnimatedDrawable();
+        if (drawable != null) {
+            final int end = (int) (drawable.getFramesCount() * 0.99f);
+            final int frame;
+            if (tabAnimation.endFrameMid != -1) {
+                frame = selected ? tabAnimation.endFrameMid : 0;
+            } else if (tabAnimation.iconToFilled != tabAnimation.iconToOutline) {
+                frame = end;
+            } else {
+                frame = selected ? end : 0;
+            }
+            drawable.setPlayInDirectionOfCustomEndFrame(false);
+            drawable.setCustomEndFrame(frame);
+            if (frame > 0) {
+                drawable.setCurrentFrame(frame, false);
+            }
+        }
+        lastIconAnimationRaw = res;
+        lastIsSelected = selected;
+        iconAtRest = true;
+        restingSelected = selected;
+        applyColors();
+    }
+
     public static GlassTabView createMainTab(Context context, Theme.ResourcesProvider resourcesProvider, TabAnimation tabAnimation, @StringRes int stringRes) {
         GlassTabView tab = new GlassTabView(context);
         tab.isMainTab = true;
@@ -562,6 +636,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         tab.setFocusable(false);
         tab.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         tab.resourcesProvider = resourcesProvider;
+        tab.iconJumpsWithoutAnimation = true;
         tab.selfMeasure = true;
         tab.textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 11);
         tab.textView.setPadding(dp(8), 0, dp(8), 0);
@@ -636,8 +711,75 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         invalidate();
     }
 
+    private float organizerTitleProgress = -1f;
+    private float organizerNewsProgress = -1f;
+
+    public void configureOrganizerTitle() {
+        configureOrganizerLabel(textView);
+        if (newsLabel != null) configureOrganizerLabel(newsLabel);
+        setTitleVisible(true);
+        imageView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        if (backupImageView != null) {
+            backupImageView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            backupImageView.setLayoutParams(LayoutHelper.createFrame(29, 29, Gravity.CENTER_HORIZONTAL | Gravity.TOP));
+        }
+    }
+
+    private static void configureOrganizerLabel(TextView label) {
+        label.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        label.setSingleLine(false);
+        label.setMaxLines(Integer.MAX_VALUE);
+        label.setEllipsize(null);
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        label.setPadding(0, 0, 0, 0);
+    }
+
+    public void setOrganizerLabelProgress(float title, float news) {
+        if (organizerTitleProgress == title && (newsLabel == null || organizerNewsProgress == news)) return;
+        organizerTitleProgress = title;
+        organizerNewsProgress = news;
+        textView.setAlpha(newsLabel == null ? title : title * (1f - news));
+        if (newsLabel != null) newsLabel.setAlpha(title * news);
+        positionOrganizerIcon();
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        super.onLayout(changed, left, top, right, bottom);
+        if (organizerTitleProgress >= 0f) positionOrganizerIcon();
+    }
+
+    private void positionOrganizerIcon() {
+        final boolean avatar = backupImageView != null;
+        final View icon = avatar ? backupImageView : imageView;
+        final float labeledCenter = dp(avatar ? 5 : 4) + dp(avatar ? 22 : 24) / 2f;
+        final float center = lerp(getHeight() / 2f, labeledCenter, organizerTitleProgress);
+        icon.setTranslationY(center - (icon.getTop() + icon.getHeight() / 2f));
+        if (avatar) {
+            final float scale = lerp(1f, (float) dp(22) / dp(29), organizerTitleProgress);
+            icon.setScaleX(scale);
+            icon.setScaleY(scale);
+            backupImageView.setRoundRadius(Math.round(dp(11) / scale));
+        }
+    }
+
+    public int measureOrganizerTitleBottom(int width) {
+        final int primaryBottom = measureOrganizerLabelBottom(textView, width);
+        return newsLabel == null ? primaryBottom : Math.max(primaryBottom, measureOrganizerLabelBottom(newsLabel, width));
+    }
+
+    private int measureOrganizerLabelBottom(TextView label, int width) {
+        if (label.getVisibility() != VISIBLE) return 0;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) label.getLayoutParams();
+        int available = Math.max(0, width - lp.leftMargin - lp.rightMargin);
+        label.measure(MeasureSpec.makeMeasureSpec(available, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+        return lp.topMargin + label.getMeasuredHeight() + lp.bottomMargin;
+    }
+
     public void setTitleVisible(boolean visible) {
         textView.setVisibility(visible ? VISIBLE : GONE);
+        if (newsLabel != null) newsLabel.setVisibility(textView.getVisibility());
         if (imageView.getVisibility() != GONE) {
             if (visible) {
                 imageView.setLayoutParams(LayoutHelper.createFrame(24, 24, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, 4, 0, 0));
@@ -701,7 +843,12 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
     @Override
     public float measureTextWidth() {
-        return defaultTextPaint.measureText(textView.getText().toString());
+        return measureLabelWidth(defaultTextPaint);
+    }
+
+    private float measureLabelWidth(TextPaint paint) {
+        float width = paint.measureText(textView.getText().toString());
+        return newsLabel == null ? width : Math.max(width, paint.measureText(newsLabel.getText().toString()));
     }
 
     private TextPaint scaledTextPaint;
@@ -712,7 +859,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             scaledTextPaint = new TextPaint(defaultTextPaint);
         }
         scaledTextPaint.setTextSize(dp(textSizeDp));
-        return scaledTextPaint.measureText(textView.getText().toString());
+        return measureLabelWidth(scaledTextPaint);
     }
 
     @Override
@@ -720,6 +867,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         final float px = dp(textSizeDp);
         if (textView.getTextSize() != px) {
             textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
+            if (newsLabel != null) newsLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
             defaultTextPaint.setTextSize(px);
         }
     }
@@ -742,6 +890,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
     @Override
     protected void onDetachedFromWindow() {
+        if (labelChange != null) clearLabelTransition();
         finishPackSelection();
         super.onDetachedFromWindow();
     }
@@ -850,6 +999,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
     public enum TabAnimation {
         CONTACTS(R.raw.tab_contacts),
+        NEWS(R.raw.tab_news),
         CALLS(R.raw.tab_calls),
         CHATS(R.raw.tab_chats),
         SETTINGS(R.raw.tab_settings),
@@ -875,7 +1025,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         BOOSTS(R.raw.boosts, 25, 49),
         MONETIZATION(R.raw.monetize, 19, 45),
         STORIES_SAVED(R.raw.msg_stories_saved, 20, 40),
-        STORIES_ARCHIVE(R.raw.msg_stories_archive);
+        STORIES_ARCHIVE(R.raw.msg_stories_archive),
+        @Deprecated FEED(R.raw.tab_news);
 
         public final @RawRes int iconToFilled;
         public final @RawRes int iconToOutline;
@@ -891,6 +1042,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                 case CONTACTS: return R.drawable.msg_contacts;
                 case CALLS: return R.drawable.msg_calls;
                 case CHATS: return R.drawable.msg_discussion;
+                case NEWS: return R.drawable.tabs_news_24;
                 case SETTINGS: return R.drawable.msg_settings;
                 case CHECKLIST: return R.drawable.iv_todo;
                 case COLORS: return R.drawable.msg_palette;
@@ -963,21 +1115,88 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         lastIconReplacementDensityDpi = 0;
         packIconDrawable = null;
         imageView.stopAnimation();
+        iconAtRest = false;
         imageView.clearAnimationDrawable();
         checkPlayAnimation(false);
     }
 
+    private TextView outgoingLabel;
+    private ValueAnimator labelChange;
+
+    public String getDisplayedLabel() {
+        return textView.getText().toString();
+    }
+
     public void setText(CharSequence text) {
+        clearLabelTransition();
         textView.setText(text);
         setContentDescription(text);
+    }
+
+    public void setTextAnimated(CharSequence text) {
+        if (TextUtils.equals(textView.getText(), text)) return;
+        final CharSequence previous = textView.getText();
+        final float outgoingAlpha = textView.getAlpha();
+        final float incomingAlpha = outgoingLabel != null && TextUtils.equals(outgoingLabel.getText(), text)
+                ? outgoingLabel.getAlpha() : 0f;
+        clearLabelTransition();
+        if (isShown() && isAttachedToWindow() && isLaidOut() && textView.isShown()
+                && !TextUtils.isEmpty(previous) && org.telegram.ui.ActionBar.ContentPageMotion.enabled()) {
+            outgoingLabel = new TextView(getContext());
+            outgoingLabel.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            outgoingLabel.setText(previous);
+            outgoingLabel.setGravity(textView.getGravity());
+            outgoingLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, textView.getTextSize());
+            outgoingLabel.setTypeface(textView.getTypeface());
+            outgoingLabel.setTextColor(textView.getCurrentTextColor());
+            outgoingLabel.setMaxLines(textView.getMaxLines());
+            outgoingLabel.setEllipsize(textView.getEllipsize());
+            outgoingLabel.setPadding(textView.getPaddingLeft(), textView.getPaddingTop(),
+                    textView.getPaddingRight(), textView.getPaddingBottom());
+            outgoingLabel.setTranslationX(textView.getTranslationX());
+            outgoingLabel.setAlpha(outgoingAlpha);
+            addView(outgoingLabel, indexOfChild(textView), new LayoutParams((LayoutParams) textView.getLayoutParams()));
+            labelChange = ValueAnimator.ofFloat(0f, 1f);
+            labelChange.setDuration(150);
+            labelChange.setInterpolator(org.telegram.ui.Components.CubicBezierInterpolator.EASE_OUT);
+            labelChange.addUpdateListener(animation -> {
+                if (animation != labelChange) return;
+                float progress = (float) animation.getAnimatedValue();
+                outgoingLabel.setAlpha(outgoingAlpha * (1f - progress));
+                textView.setAlpha(incomingAlpha + (1f - incomingAlpha) * progress);
+            });
+            labelChange.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator animation) {
+                    if (animation == labelChange) clearLabelTransition();
+                }
+            });
+            textView.setAlpha(incomingAlpha);
+        }
+        textView.setText(text);
+        setContentDescription(text);
+        if (labelChange != null) labelChange.start();
+    }
+
+    private void clearLabelTransition() {
+        if (labelChange != null) {
+            ValueAnimator previous = labelChange;
+            labelChange = null;
+            previous.cancel();
+        }
+        if (outgoingLabel != null) {
+            removeView(outgoingLabel);
+            outgoingLabel = null;
+        }
+        textView.setAlpha(1f);
     }
 
     @Override
     public void onInitializeAccessibilityNodeInfo(AccessibilityNodeInfo info) {
         super.onInitializeAccessibilityNodeInfo(info);
         info.setClassName("android.widget.Button");
-        info.setSelected(isTabSelected());
-        info.setClickable(hasOnClickListeners());
+        final boolean organizer = organizerTitleProgress >= 0f;
+        info.setSelected(organizer ? isSelected() : isTabSelected());
+        info.setClickable(organizer ? isClickable() : hasOnClickListeners());
     }
 
     private AvatarDrawable avatarDrawable;

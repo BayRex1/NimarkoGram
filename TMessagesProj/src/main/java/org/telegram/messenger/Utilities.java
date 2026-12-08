@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -34,20 +33,19 @@ import java.util.Random;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public class Utilities {
+public class Utilities extends LegacyUtilitiesQueues {
     public static Pattern pattern = Pattern.compile("[\\-0-9]+");
     public static SecureRandom random = new SecureRandom();
     public static Random fastRandom = new Xoroshiro128PlusRandom(random.nextLong());
 
-    public static volatile DispatchQueue2 stageQueue = new DispatchQueue2("stageQueue");
-    public static volatile DispatchQueue2 globalQueue = new DispatchQueue2("globalQueue");
-    public static volatile DispatchQueue2 cacheClearQueue = new DispatchQueue2("cacheClearQueue");
-    public static volatile DispatchQueue2 searchQueue = new DispatchQueue2("searchQueue");
-    public static volatile DispatchQueue2 phoneBookQueue = new DispatchQueue2("phoneBookQueue");
-    public static volatile DispatchQueue2 themeQueue = new DispatchQueue2("themeQueue");
-    public static volatile DispatchQueue2 externalNetworkQueue = new DispatchQueue2("externalNetworkQueue");
+    public static volatile DispatchQueue2 stageQueue = LegacyUtilitiesQueues.stageQueue2;
+    public static volatile DispatchQueue2 globalQueue = LegacyUtilitiesQueues.globalQueue2;
+    public static volatile DispatchQueue2 cacheClearQueue = LegacyUtilitiesQueues.cacheClearQueue2;
+    public static volatile DispatchQueue2 searchQueue = LegacyUtilitiesQueues.searchQueue2;
+    public static volatile DispatchQueue2 phoneBookQueue = LegacyUtilitiesQueues.phoneBookQueue2;
+    public static volatile DispatchQueue2 themeQueue = LegacyUtilitiesQueues.themeQueue2;
+    public static volatile DispatchQueue2 externalNetworkQueue = LegacyUtilitiesQueues.externalNetworkQueue2;
     public static volatile DispatchQueue videoPlayerQueue;
-    // NG / extera plugins engine queue
     public static volatile DispatchQueue pluginsQueue = new DispatchQueue("pluginsQueue");
 
     private final static String RANDOM_STRING_CHARS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -74,6 +72,7 @@ public class Utilities {
     private native static void aesIgeEncryptionByteArray(byte[] buffer, byte[] key, byte[] iv, boolean encrypt, int offset, int length);
     public native static void aesCtrDecryption(ByteBuffer buffer, byte[] key, byte[] iv, int offset, int length);
     public native static void aesCtrDecryptionByteArray(byte[] buffer, byte[] key, byte[] iv, int offset, long length, int n);
+    public native static void aesCtrDecryptionByteArrayAtOffset(byte[] buffer, byte[] key, byte[] iv, int offset, int length, long fileOffset);
     private native static void aesCbcEncryptionByteArray(byte[] buffer, byte[] key, byte[] iv, int offset, int length, int n, int encrypt);
     public native static void aesCbcEncryption(ByteBuffer buffer, byte[] key, byte[] iv, int offset, int length, int encrypt);
     public native static String readlink(String path);
@@ -89,12 +88,26 @@ public class Utilities {
     public static native void generateQrBackdrop(Bitmap bitmap, Bitmap ringBitmap, float cell, int count, float[] geom, int[] colors, float[] wave);
     public static native boolean applySoftLight(Bitmap inputBitmap, Bitmap outputBitmap, int color);
     public static native boolean applyAlphaInvert(Bitmap inputBitmap, Bitmap outputBitmap, int intensity);
+    public static native boolean applyMultiply(Bitmap inputBitmap, Bitmap outputBitmap, float factor);
     public static native boolean expandAlphaToBlack(Bitmap inputBitmap, Bitmap outputBitmap);
     public static native boolean extractAlpha(Bitmap inputBitmap, Bitmap outputBitmap);
+    public static java.util.ArrayList<Integer> restoreReorderSnapshot(List<Integer> original, List<Integer> current) {
+        java.util.ArrayList<Integer> restored = new java.util.ArrayList<>(current);
+        if (original == null) return restored;
+        java.util.HashSet<Integer> live = new java.util.HashSet<>(current);
+        java.util.ArrayList<Integer> survivors = new java.util.ArrayList<>();
+        for (Integer id : original) if (live.remove(id)) survivors.add(id);
+        java.util.Iterator<Integer> order = survivors.iterator();
+        java.util.HashSet<Integer> old = new java.util.HashSet<>(survivors);
+        for (int i = 0; i < restored.size(); i++) {
+            if (old.remove(restored.get(i))) restored.set(i, order.next());
+        }
+        return restored;
+    }
+
     public static native boolean copyBitmaps(Bitmap src, Bitmap dst);
     public static native int averageBitmapColor(Bitmap bitmap, int left, int top, int right, int bottom);
     public static native boolean drawReplyLinePattern(Bitmap bitmap, int color1, int color2, int color3, int barHeight, boolean hasColor3);
-    public static native void setupNativeCrashesListener(String path);
 
     public static Bitmap stackBlurBitmapMax(Bitmap bitmap) {
         return stackBlurBitmapMax(bitmap, false);
@@ -418,18 +431,27 @@ public class Utilities {
                 (byte) value};
     }
 
+    private static final ThreadLocal<java.security.MessageDigest> md5Digest = new ThreadLocal<>();
+    private static final char[] md5HexDigits = "0123456789abcdef".toCharArray();
+
     public static String MD5(String md5) {
         if (md5 == null) {
             return null;
         }
         try {
-            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
-            byte[] array = md.digest(AndroidUtilities.getStringBytes(md5));
-            StringBuilder sb = new StringBuilder();
-            for (int a = 0; a < array.length; a++) {
-                sb.append(Integer.toHexString((array[a] & 0xFF) | 0x100).substring(1, 3));
+            java.security.MessageDigest md = md5Digest.get();
+            if (md == null) {
+                md = java.security.MessageDigest.getInstance("MD5");
+                md5Digest.set(md);
             }
-            return sb.toString();
+            byte[] array = md.digest(AndroidUtilities.getStringBytes(md5));
+            char[] hex = new char[array.length * 2];
+            for (int a = 0; a < array.length; a++) {
+                final int v = array[a] & 0xFF;
+                hex[a * 2] = md5HexDigits[v >>> 4];
+                hex[a * 2 + 1] = md5HexDigits[v & 0x0F];
+            }
+            return new String(hex);
         } catch (java.security.NoSuchAlgorithmException e) {
             FileLog.e(e);
         }

@@ -2,9 +2,6 @@
 
 package app.nimarkogram.messenger.plugins.ui;
 
-import android.os.Build;
-import android.text.Html;
-import android.text.SpannableString;
 import android.view.View;
 
 import org.telegram.messenger.LocaleController;
@@ -22,7 +19,6 @@ import app.nimarkogram.messenger.AppConfig;
 import app.nimarkogram.messenger.plugins.PluginsController;
 import app.nimarkogram.messenger.plugins.utils.PluginCrashReports;
 import app.nimarkogram.messenger.preferences.BasePreferencesActivity;
-import app.nimarkogram.messenger.utils.text.LocaleUtils;
 
 public class PluginsInfoActivity extends BasePreferencesActivity {
 
@@ -67,19 +63,9 @@ public class PluginsInfoActivity extends BasePreferencesActivity {
                 : LocaleController.getString(R.string.PluginsSafeModeInfo2)));
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.Links)));
-        UItem docButton = UItem.asButton(PreferenceItem.DOCUMENTATION.getId(),
-                LocaleController.getString(R.string.PluginsDocumentation));
-        docButton.iconResId = R.drawable.menu_intro;
-        items.add(docButton);
 
-        SpannableString spannableString;
-        String string = LocaleController.getString(R.string.PluginsPoweredBy);
-        if (Build.VERSION.SDK_INT >= 24) {
-            spannableString = new SpannableString(Html.fromHtml(string, Html.FROM_HTML_MODE_LEGACY));
-        } else {
-            spannableString = new SpannableString(Html.fromHtml(string));
-        }
-        items.add(UItem.asShadow(LocaleUtils.formatWithHtmlURLs(spannableString)));
+        items.add(UItem.asButton(PreferenceItem.DOCUMENTATION.getId(), R.drawable.msg_openin,
+                LocaleController.getString(R.string.PluginsDocumentation)));
     }
 
     @Override
@@ -89,6 +75,15 @@ public class PluginsInfoActivity extends BasePreferencesActivity {
             return;
         }
         PreferenceItem preferenceItem = PreferenceItem.values()[id - 1];
+
+        if (preferenceItem == PreferenceItem.DOCUMENTATION) {
+            if (getParentActivity() != null) {
+                String language = LocaleController.getInstance().getCurrentLocale().getLanguage();
+                Browser.openUrl(getParentActivity(), "ru".equals(language)
+                        ? "https://docs.nimarko.org/" : "https://docs.nimarko.org/en/");
+            }
+            return;
+        }
 
         if (view instanceof TextCheckCell) {
             TextCheckCell checkCell = (TextCheckCell) view;
@@ -122,9 +117,5 @@ public class PluginsInfoActivity extends BasePreferencesActivity {
             }
         }
 
-        if (preferenceItem == PreferenceItem.DOCUMENTATION) {
-            Browser.openUrl(getParentActivity(), "https://plugins.exteragram.app/");
         }
     }
-
-}

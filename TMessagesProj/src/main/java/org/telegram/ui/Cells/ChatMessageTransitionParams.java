@@ -421,7 +421,7 @@ public class ChatMessageTransitionParams {
 
         lastDrawingSummaryReply = cell.drawSummaryReply;
 
-        lastDrawingExpandedQuotes = cell.getPrimaryMessageObject() != null ? cell.getPrimaryMessageObject().expandedQuotes : null;
+        lastDrawingExpandedQuotes = cell.getQuoteMessageObject() != null ? cell.getQuoteMessageObject().expandedQuotes : null;
         lastDrawingExpandedExplanation = cell.currentMessageObject != null && cell.currentMessageObject.expandedExplanation;
 
         lastDrawnTranslated = cell.currentMessageObject != null && cell.currentMessageObject.translated;
@@ -500,6 +500,7 @@ public class ChatMessageTransitionParams {
                 if (cell.currentMessageObject.richLayout != null && lastDrawingRichLayout != null) {
                     cell.currentMessageObject.richLayout.layout(lastDrawingRichLayout);
                 }
+            } else if (cell.currentMessageObject.richLayout != null && cell.currentMessageObject.richLayout.isSameWidget(lastDrawingRichLayout)) {
             } else {
                 animateRichLayout = true;
                 animateOutRichLayout = lastDrawingRichLayout;
@@ -657,9 +658,11 @@ public class ChatMessageTransitionParams {
             String oldCaption = lastDrawingCaptionLayout == null ? null : lastDrawingCaptionLayout.text.toString();
             String currentCaption = cell.captionLayout == null ? null : cell.captionLayout.text.toString();
             if (
-                (lastDrawingSideMenuEnabled != cell.isSideMenuEnabled || lastDrawingSummarized != summarized) && (cell.captionLayout == null ? 0 : cell.captionLayout.textWidth) != (lastDrawingCaptionLayout == null ? 0 : lastDrawingCaptionLayout.textWidth) ||
-                (currentCaption == null) != (oldCaption == null) ||
-                (oldCaption != null && !oldCaption.equals(currentCaption))
+                !cell.isTranscriptionAnimating() && (
+                    (lastDrawingSideMenuEnabled != cell.isSideMenuEnabled || lastDrawingSummarized != summarized) && (cell.captionLayout == null ? 0 : cell.captionLayout.textWidth) != (lastDrawingCaptionLayout == null ? 0 : lastDrawingCaptionLayout.textWidth) ||
+                    (currentCaption == null) != (oldCaption == null) ||
+                    (oldCaption != null && !oldCaption.equals(currentCaption))
+                )
             ) {
                 animateReplaceCaptionLayout = true;
                 animateOutCaptionLayout = lastDrawingCaptionLayout;
@@ -673,7 +676,7 @@ public class ChatMessageTransitionParams {
                 changed = true;
             } else {
                 cell.updateCaptionLayout();
-                if (lastDrawingCaptionX != cell.captionX || lastDrawingCaptionY != cell.captionY) {
+                if (!cell.isTranscriptionAnimating() && lastDrawingCaptionLayout != null && (lastDrawingCaptionX != cell.captionX || lastDrawingCaptionY != cell.captionY)) {
                     moveCaption = true;
                     captionFromX = lastDrawingCaptionX;
                     captionFromY = lastDrawingCaptionY;
@@ -846,7 +849,7 @@ public class ChatMessageTransitionParams {
             changed = true;
         }
 
-        final MessageObject quoteMessage = cell.getPrimaryMessageObject();
+        final MessageObject quoteMessage = cell.getQuoteMessageObject();
         if (!MessageObject.expandedQuotesEquals(lastDrawingExpandedQuotes, quoteMessage != null ? quoteMessage.expandedQuotes : null)) {
             animateExpandedQuotes = true;
             animateExpandedQuotesFrom = lastDrawingExpandedQuotes;
@@ -1038,7 +1041,7 @@ public class ChatMessageTransitionParams {
                 drawClock = false;
                 drawError = false;
             }
-            if (cell.currentMessageObject.notime || cell.currentMessageObject.isQuickReply()) {
+            if ((cell.currentMessageObject.notime && !cell.hidesStaticQuoteTime()) || cell.currentMessageObject.isQuickReply()) {
                 drawCheck1 = false;
                 drawCheck2 = false;
                 drawClock = false;

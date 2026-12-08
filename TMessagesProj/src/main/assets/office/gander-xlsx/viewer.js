@@ -1,9 +1,8 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
-/* Modifications Copyright (C) 2026 Ettacent */
 import { XlsxViewer } from './engine/gander-xlsx.mjs';
 import { sheetZoom } from './engine/sheet-zoom.mjs';
 const root = document.documentElement,container = document.getElementById('viewer'),status = document.getElementById('status');
+let statusLabels = {};
 const MAX = 24 * 1024 * 1024;
 let started = false,active = false,ready = false,paused = false,allowCopy = false,generation = 0,reader = null,abort = null;
 let top = 0,bottom = 0,baseScale = 1,scale = 1,frame = 0,frameId = 0,awaiting = 0,dirty = false;
@@ -232,7 +231,8 @@ function fail(error) {
   if (!active) return;const code = Number.isInteger(error?.officeCode) ? error.officeCode : 1;
   const featureCode = fallbackReasons.indexOf(error?.message) + 1;
   send({ type: 'error', code, featureCode, renderer: 'gander-xlsx', fallbackRequired: code === 3 && !ready });
-  status.hidden = false;status.textContent = code === 3 ? 'This spreadsheet needs the original reader.' : 'Could not open this spreadsheet.';dispose(false);
+  status.textContent = (code === 3 ? statusLabels.anotherReader : statusLabels.failed) || '';
+  status.hidden = !status.textContent;dispose(false);
 }
 function dispose(hide = true) {
   if (!active) return;active = false;ready = false;++searchEpoch;++navigation;
@@ -263,10 +263,12 @@ async function drainNavigation() {
   try {while (live() && wantedSheet !== null) {const next = wantedSheet;wantedSheet = null;await reader.goToSheet(sheetMap[next]);if (!active) return;index = sheetMap.indexOf(reader.sheetIndex);reportPosition();scheduleFrame();}}
   catch (error) {fail(error);} finally {navigationRunning = false;queueInsets();}
 }
+let restoreMatch = -1;
 function setQuery(message) {
   if (!Number.isInteger(message.revision) || message.revision < queryRevision || message.revision > 2147483647) return;
   zoom?.stop();
   sampleViewportIntent();
+  restoreMatch = Number.isInteger(message.restoreMatch) && message.restoreMatch >= 0 ? message.restoreMatch : -1;
   queryRevision = message.revision;const value = typeof message.query === 'string' ? message.query : '';let end = Math.min(4096, value.length);
   if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1]) && /[\uDC00-\uDFFF]/.test(value[end])) end--;
   query = value.slice(0, end).replace(/\s+/g, ' ').trim();queryClipped = end < value.length;++searchEpoch;reader?.clearFind();
@@ -291,7 +293,12 @@ async function drainSearch() {
         matchCount = Math.min(1000, found.length);truncated = queryClipped || found.length > 1000;matchIndex = -1;
         if (!live()) {pendingSearch = true;continue;}
         sampleViewportIntent();
-        if (!searchRevealIntent.consumed && nav === navigation && at === motion && matchCount) {searchRevealIntent.consumed = true;await reveal(1, epoch);} else searchState();
+        if (restoreMatch >= 0) {
+          matchIndex = reader.restoreFind(restoreMatch);
+          restoreMatch = -1;
+          searchRevealIntent.consumed = true;
+          searchState();
+        } else if (!searchRevealIntent.consumed && nav === navigation && at === motion && matchCount) {searchRevealIntent.consumed = true;await reveal(1, epoch);} else searchState();
       } else {
         sampleViewportIntent();
         if (!findIntent || findIntent.navigation !== navigation || findIntent.motion !== motion) {findSteps = 0;continue;}
@@ -311,6 +318,10 @@ function announce(initial) {
 }
 async function open(message) {
   if (started) return;started = active = true;++generation;
+  statusLabels = message.statusLabels || {};
+  status.lang = message.statusLanguage || '';
+  status.textContent = statusLabels.opening || '';
+  status.hidden = !status.textContent;
   try {
     if (message.format !== 'xlsx' || message.gestureMode !== 'xlsx-local-v1' || message.nativeGestures !== false || !window.visualViewport || !window.CSS?.highlights || typeof Highlight !== 'function') throw { officeCode: 3 };
     protection(message.allowCopy);colors(message);insets(message);abort = new AbortController();

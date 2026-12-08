@@ -1,20 +1,5 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/**
- * NimarkoGram port of Cherrygram's JsonBottomSheet.java.
- *
- * Renames:
- *   - package         : uz.unnarsx.cherrygram.chats -> app.nimarkogram.messenger.ui
- *   - class           : JsonBottomSheet            -> NimarkoJsonBottomSheet
- *   - CGResourcesHelper -> ResourcesUtils         (NG helper, partial port)
- *   - ChatsHelper2.INSTANCE.showJsonMenu(...) -> NimarkoChatHelper2.showJsonMenu(...)
- *   - CherrygramMessagesConfig.jacksonJSON_Provider -> NimarkoConfig.jacksonJSON_Provider
- *
- * Visual / behavioural parity is verbatim with CG. The 3-dot menu lives in
- * NimarkoChatHelper2.showJsonMenu (mirrors CG ChatsHelper2.showJsonMenu).
- *
- * GPL-2.0 same-license relicensing approved (user owns both repos).
- */
 
 package app.nimarkogram.messenger.ui;
 
@@ -510,11 +495,9 @@ public class JsonBottomSheet extends BottomSheet implements NotificationCenter.N
             messageIdTextView.setLines(2);
             messageIdTextView.setTextColor(getThemedColor(Theme.key_player_actionBarSubtitle));
             messageIdTextView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14);
-            StringBuilder sb = new StringBuilder();
-            sb.append("message ID: ");
-            sb.append(messageId);
-            sb.append("\nJSON Library: ");
-            sb.append(messageObject.messageOwner instanceof TLRPC.TL_messageService || !isJacksonSupportedAndEnabled() ? "Google GSON" : "Jackson");
+            StringBuilder sb = new StringBuilder(LocaleController.formatString(R.string.NM_MessageDetails_Id, Integer.toString(messageId)));
+            String library = messageObject.messageOwner instanceof TLRPC.TL_messageService || !isJacksonSupportedAndEnabled() ? "Google GSON" : "Jackson";
+            sb.append('\n').append(LocaleController.formatString(R.string.NM_MessageDetails_Library, library));
             messageIdTextView.setText(sb);
             messageIdTextView.setPadding(0, dp(2), 0, dp(2));
             messageIdTextView.setOnClickListener(v -> {

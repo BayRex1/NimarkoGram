@@ -7,7 +7,8 @@ def mediaPatches = [
     new File(settingsDir, 'patches/media3-ffmpeg-video.patch'),
     new File(settingsDir, 'patches/media3-retiring-player-release.patch'),
     new File(settingsDir, 'patches/media3-audio-release-lifecycle.patch'),
-    new File(settingsDir, 'patches/media3-decoder-release-interruption.patch')
+    new File(settingsDir, 'patches/media3-decoder-release-interruption.patch'),
+    new File(settingsDir, 'patches/media3-hls-opaque-playlist-uri.patch')
 ]
 def lockFile = new File(settingsDir, '.gradle/media3-patches.lock')
 lockFile.parentFile.mkdirs()
@@ -44,8 +45,8 @@ new RandomAccessFile(lockFile, 'rw').withCloseable { lockHandle ->
     }
     try {
         def head = git(['rev-parse', 'HEAD'])
-        if (head[0] != 0 || head[1].trim() != '09b6c97c0d691c50cd4541e1573995d4066d6f5c') {
-            throw new GradleException('Media3 patch requires pinned revision 09b6c97c0d691c50cd4541e1573995d4066d6f5c')
+        if (head[0] != 0 || head[1].trim() != '393837e1b6f2591d0fa943c176fefeb5952955ad') {
+            throw new GradleException('Media3 patch requires pinned revision 393837e1b6f2591d0fa943c176fefeb5952955ad')
         }
         mediaPatches.each { mediaPatch ->
             if (!mediaPatch.isFile()) {

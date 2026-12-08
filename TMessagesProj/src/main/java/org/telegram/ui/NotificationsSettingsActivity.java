@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -70,8 +69,8 @@ import org.telegram.ui.Cells.TextSettingsCell;
 import org.telegram.ui.Components.AlertsCreator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.RecyclerListView;
-
 import org.telegram.utils.glass.BaseFragmentSimpleGlass;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -99,6 +98,8 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
     private ArrayList<NotificationException> exceptionChannels = null;
     private ArrayList<NotificationException> exceptionStories = null;
     private ArrayList<NotificationException> exceptionAutoStories = null;
+    private long exceptionsGeneration;
+    private boolean exceptionsReloadNeeded;
 
     private int accountsSectionRow;
     @Keep
@@ -161,9 +162,6 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
     private int resetNotificationsSectionRow;
     private int rowCount = 0;
 
-    private boolean updateVibrate;
-    private boolean updateRingtone;
-    private boolean updateRepeatNotifications;
 
     @Override
     public boolean onFragmentCreate() {
@@ -234,6 +232,15 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
     }
 
     public void loadExceptions(Runnable onDone) {
+        loadExceptions(onDone, false);
+    }
+
+    private void loadExceptions(Runnable onDone, boolean deferWhileHidden) {
+        if (isFinished) return;
+        final long generation = ++exceptionsGeneration;
+        final int account = currentAccount;
+        final long owner = UserConfig.getInstance(account).getClientUserId();
+        final long session = app.nimarkogram.messenger.notifications.InAppNotifications.session(account);
         MediaDataController.getInstance(currentAccount).loadHints(true);
         final ArrayList<TLRPC.TL_topPeer> topPeers = new ArrayList<>(MediaDataController.getInstance(currentAccount).hints);
         MessagesStorage.getInstance(currentAccount).getStorageQueue().postRunnable(() -> {
@@ -260,7 +267,6 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                 if (key.startsWith("notify2_")) {
                     key = key.replace("notify2_", "");
                     if (key.contains("_")) {
-
                         continue;
                     }
 
@@ -424,6 +430,12 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                 }
             }
             AndroidUtilities.runOnUIThread(() -> {
+                if (isFinished || generation != exceptionsGeneration || currentAccount != account
+                        || !app.nimarkogram.messenger.notifications.InAppNotifications.isCurrent(account, owner, session)) return;
+                if (deferWhileHidden && !isExceptionsRefreshUiCurrent()) {
+                    exceptionsReloadNeeded = true;
+                    return;
+                }
                 MessagesController.getInstance(currentAccount).putUsers(users, true);
                 MessagesController.getInstance(currentAccount).putChats(chats, true);
                 MessagesController.getInstance(currentAccount).putEncryptedChats(encryptedChats, true);
@@ -447,6 +459,12 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
 
     }
 
+    private static ArrayList<NotificationException> clearedExceptions(ArrayList<NotificationException> exceptions) {
+        if (exceptions == null) return new ArrayList<>();
+        exceptions.clear();
+        return exceptions;
+    }
+
     public NotificationsCustomSettingsActivity makeNotificationsCustomSettingsActivity(int type) {
         ArrayList<NotificationException> exceptions;
         ArrayList<NotificationException> autoExceptions = null;
@@ -467,6 +485,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
 
     @Override
     public void onFragmentDestroy() {
+        exceptionsGeneration++;
         super.onFragmentDestroy();
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.notificationsSettingsUpdated);
     }
@@ -619,22 +638,44 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                         return;
                     }
                     reseting = true;
+                    exceptionsGeneration++;
+                    final int account = currentAccount;
+                    final long owner = UserConfig.getInstance(account).getClientUserId();
+                    final long session = app.nimarkogram.messenger.notifications.InAppNotifications.session(account);
                     TL_account.resetNotifySettings req = new TL_account.resetNotifySettings();
-                    ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-                        getMessagesController().enableJoined = true;
+                    ConnectionsManager.getInstance(account).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
                         reseting = false;
-                        SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
+                        if (!app.nimarkogram.messenger.notifications.InAppNotifications.isCurrent(account, owner, session)) return;
+                        if (error != null || !(response instanceof TLRPC.TL_boolTrue)) {
+                            if (!isFinished && currentAccount == account) {
+                                loadExceptions(null);
+                                if (error != null && UserConfig.selectedAccount == account && getParentActivity() != null) {
+                                    AlertsCreator.processError(account, error, this, req);
+                                }
+                            }
+                            return;
+                        }
+                        exceptionsGeneration++;
+                        MessagesController.getInstance(account).enableJoined = true;
+                        SharedPreferences preferences = MessagesController.getNotificationsSettings(account);
                         SharedPreferences.Editor editor = preferences.edit();
                         editor.clear();
                         editor.commit();
-                        exceptionChats.clear();
-                        exceptionUsers.clear();
-                        adapter.notifyDataSetChanged();
-                        if (getParentActivity() != null) {
-                            Toast toast = Toast.makeText(getParentActivity(), getString("ResetNotificationsText", R.string.ResetNotificationsText), Toast.LENGTH_SHORT);
-                            toast.show();
+                        NotificationsController.getInstance(account).setInChatSoundEnabled(preferences.getBoolean("EnableInChatSound", true));
+                        exceptionChats = clearedExceptions(exceptionChats);
+                        exceptionUsers = clearedExceptions(exceptionUsers);
+                        exceptionChannels = clearedExceptions(exceptionChannels);
+                        exceptionStories = clearedExceptions(exceptionStories);
+                        exceptionAutoStories = clearedExceptions(exceptionAutoStories);
+                        if (!isFinished && currentAccount == account) {
+                            if (adapter != null) adapter.notifyItemRangeChanged(0, rowCount);
+                            loadExceptions(null);
+                            if (UserConfig.selectedAccount == account && getParentActivity() != null) {
+                                Toast toast = Toast.makeText(getParentActivity(), getString("ResetNotificationsText", R.string.ResetNotificationsText), Toast.LENGTH_SHORT);
+                                toast.show();
+                            }
                         }
-                        getMessagesStorage().updateMutedDialogsFiltersCounters();
+                        MessagesStorage.getInstance(account).updateMutedDialogsFiltersCounters();
                     }));
                 });
                 builder.setNegativeButton(getString("Cancel", R.string.Cancel), null);
@@ -688,6 +729,11 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
 
                 });
             }
+
+
+
+
+
 
 else if (position == pinnedMessageRow) {
                 SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
@@ -771,7 +817,6 @@ else if (position == pinnedMessageRow) {
                     key = "vibrate_calls";
                 }
                 showDialog(AlertsCreator.createVibrationSelectDialog(getParentActivity(), 0, 0, key, () -> {
-                    updateVibrate = true;
                     adapter.notifyItemChanged(position);
                 }));
             } else if (position == repeatRow) {
@@ -802,7 +847,6 @@ else if (position == pinnedMessageRow) {
                     }
                     SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
                     preferences.edit().putInt("repeat_messages", minutes).commit();
-                    updateRepeatNotifications = true;
                     adapter.notifyItemChanged(position);
                 });
                 builder.setNegativeButton(getString("Cancel", R.string.Cancel), null);
@@ -857,7 +901,6 @@ else if (position == pinnedMessageRow) {
                     editor.putString("CallsRingtone", "NoSound");
                     editor.putString("CallsRingtonePath", "NoSound");
                 }
-                updateRingtone = true;
             }
             editor.commit();
             adapter.notifyItemChanged(requestCode);
@@ -916,15 +959,35 @@ else if (position == pinnedMessageRow) {
     @Override
     public void onResume() {
         super.onResume();
+        reloadExceptionsIfNeeded();
         if (adapter != null) {
-            adapter.notifyDataSetChanged();
+            adapter.notifyItemRangeChanged(0, rowCount);
         }
     }
 
     @Override
+    public void onBecomeFullyVisible() {
+        super.onBecomeFullyVisible();
+        reloadExceptionsIfNeeded();
+    }
+
+    private boolean isExceptionsRefreshUiCurrent() {
+        return !isFinished && !isPaused() && fragmentView != null && getParentLayout() != null
+                && getParentLayout().getLastFragment() == this;
+    }
+
+    private void reloadExceptionsIfNeeded() {
+        if (!exceptionsReloadNeeded || !isExceptionsRefreshUiCurrent()) return;
+        exceptionsReloadNeeded = false;
+        loadExceptions(null, true);
+    }
+
+    @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.notificationsSettingsUpdated) {
-            adapter.notifyDataSetChanged();
+        if (id == NotificationCenter.notificationsSettingsUpdated && account == currentAccount && !isFinished) {
+            exceptionsReloadNeeded = true;
+            reloadExceptionsIfNeeded();
+            if (adapter != null) adapter.notifyItemRangeChanged(0, rowCount);
         }
     }
 
@@ -1144,7 +1207,7 @@ else if (position == pinnedMessageRow) {
                     } else {
                         builder.append(getString("TapToChange", R.string.TapToChange));
                     }
-                    checkCell.setTextAndValueAndIconAndCheck(text, builder, icon, enabled, iconType, false, position != reactionsRow);
+                    checkCell.setTextAndValueAndIconAndCheck(text, builder, icon, enabled, iconType, false, position != reactionsRow, true);
                     break;
                 }
                 case 4: {
@@ -1158,22 +1221,20 @@ else if (position == pinnedMessageRow) {
                         if (value.equals("NoSound")) {
                             value = getString("NoSound", R.string.NoSound);
                         }
-                        textCell.setTextAndValue(getString("VoipSettingsRingtone", R.string.VoipSettingsRingtone), value, updateRingtone, false);
-                        updateRingtone = false;
+                        textCell.setTextAndValue(getString("VoipSettingsRingtone", R.string.VoipSettingsRingtone), value, false);
                     } else if (position == callsVibrateRow) {
                         int value = preferences.getInt("vibrate_calls", 0);
                         if (value == 0) {
-                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("VibrationDefault", R.string.VibrationDefault), updateVibrate, true);
+                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("VibrationDefault", R.string.VibrationDefault), true);
                         } else if (value == 1) {
-                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("Short", R.string.Short), updateVibrate, true);
+                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("Short", R.string.Short), true);
                         } else if (value == 2) {
-                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("VibrationDisabled", R.string.VibrationDisabled), updateVibrate, true);
+                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("VibrationDisabled", R.string.VibrationDisabled), true);
                         } else if (value == 3) {
-                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("Long", R.string.Long), updateVibrate, true);
+                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("Long", R.string.Long), true);
                         } else if (value == 4) {
-                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("OnlyIfSilent", R.string.OnlyIfSilent), updateVibrate, true);
+                            textCell.setTextAndValue(getString("Vibrate", R.string.Vibrate), getString("OnlyIfSilent", R.string.OnlyIfSilent), true);
                         }
-                        updateVibrate = false;
                     } else if (position == repeatRow) {
                         int minutes = preferences.getInt("repeat_messages", 60);
                         String value;
@@ -1184,8 +1245,7 @@ else if (position == pinnedMessageRow) {
                         } else {
                             value = LocaleController.formatPluralString("Hours", minutes / 60);
                         }
-                        textCell.setTextAndValue(getString("RepeatNotifications", R.string.RepeatNotifications), value, updateRepeatNotifications, false);
-                        updateRepeatNotifications = false;
+                        textCell.setTextAndValue(getString("RepeatNotifications", R.string.RepeatNotifications), value, false);
                     }
                     break;
                 }
@@ -1232,11 +1292,18 @@ else if (position == pinnedMessageRow) {
         ArrayList<ThemeDescription> themeDescriptions = new ArrayList<>();
 
         themeDescriptions.add(new ThemeDescription(listView, ThemeDescription.FLAG_CELLBACKGROUNDCOLOR, new Class[]{HeaderCell.class, TextCheckCell.class, TextDetailSettingsCell.class, TextSettingsCell.class, NotificationsCheckCell.class}, null, null, null, Theme.key_windowBackgroundWhite));
+
+
+
+
+
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{NotificationsCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrack));
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{NotificationsCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrackChecked));
 
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{TextCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrack));
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{TextCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrackChecked));
+
+
 
 
         return themeDescriptions;
@@ -1246,6 +1313,8 @@ else if (position == pinnedMessageRow) {
     public boolean isSupportEdgeToEdge() {
         return true;
     }
+
+
     @Override
     public void addThemeColorKeys(HashSet<Integer> keys) {
         super.addThemeColorKeys(keys);

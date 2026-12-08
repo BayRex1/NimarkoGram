@@ -136,7 +136,9 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
 
     private final ArrayList<UItem> oldItems = new ArrayList<>();
     private final ArrayList<UItem> items = new ArrayList<>();
+
     private boolean updatingItems;
+    private boolean replaceOnNextUpdate;
     private boolean updatePosted;
     private boolean pendingUpdateAnimated;
     private final Runnable updateRunnable = () -> {
@@ -306,6 +308,11 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
         }
     }
 
+    public void crossfadeToUpdatedItems() {
+        replaceOnNextUpdate = true;
+        update(true);
+    }
+
     public void update(boolean animated) {
         if (updatePosted) {
             animated &= pendingUpdateAnimated;
@@ -331,14 +338,16 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
             }
         }
         updatingItems = true;
+        boolean replace = replaceOnNextUpdate;
+        replaceOnNextUpdate = false;
         try {
-            updateInternal(animated);
+            updateInternal(animated, replace);
         } finally {
             updatingItems = false;
         }
     }
 
-    private void updateInternal(boolean animated) {
+    private void updateInternal(boolean animated, boolean replace) {
         oldItems.clear();
         oldItems.addAll(items);
         items.clear();
@@ -348,7 +357,10 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
         if (fillItems != null) {
             fillItems.run(items, this);
             updateReorderSections();
-            if (animated) {
+            if (animated && replace) {
+                if (!oldItems.isEmpty()) notifyItemRangeRemoved(0, oldItems.size());
+                if (!items.isEmpty()) notifyItemRangeInserted(0, items.size());
+            } else if (animated) {
                 setItems(oldItems, items);
             } else {
                 notifyDataSetChanged();
@@ -371,6 +383,7 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
     public void setCompactTextCells(boolean compact) {
         compactTextCells = compact;
     }
+
     public boolean shouldApplyBackground(int viewType) {
         if (!applyBackground) return false;
         if (listView != null && listView.hasSections() && listView.getSectionsDrawBackground()) {
@@ -445,9 +458,6 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
                 } else {
                     view = new HeaderCell(context, resourcesProvider);
                 }
-                // NimarkoGram: keep section headers OUT of the rounded card — exteraGram-style. The section
-                // predicate (RecyclerListView.setSections) excludes TAG_NOT_SECTION views, so the header now
-                // floats as a plain label ABOVE the card instead of sitting inside it as a separate "облачко".
                 view.setTag(RecyclerListView.TAG_NOT_SECTION);
                 break;
             case VIEW_TYPE_ANIMATED_HEADER:
@@ -635,7 +645,18 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
         if (shouldApplyBackground(viewType)) {
             ThemeBind.backgroundColor(view, key_background, themedColors);
         }
+        if (viewType == VIEW_TYPE_TEXT || viewType == VIEW_TYPE_TEXT_SETTINGS) return new ValueHolder(view);
         return new RecyclerListView.Holder(view);
+    }
+
+    private static final class ValueHolder extends RecyclerListView.Holder {
+        private UItem bound;
+        ValueHolder(View view) { super(view); }
+        boolean bind(UItem item) {
+            boolean same = bound != null && bound.equals(item);
+            bound = item;
+            return same;
+        }
     }
 
     @Override
@@ -697,10 +718,12 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
                 break;
             case VIEW_TYPE_TEXT_SETTINGS:
                 final TextSettingsCell settingsCell = (TextSettingsCell) holder.itemView;
+                boolean sameSetting = ((ValueHolder) holder).bind(item);
+                if (!sameSetting) settingsCell.resetValuePresentation();
                 settingsCell.getValueBackupImageView().setImageDrawable(null);
                 if (item.text != null) {
                     if (item.subtext != null) {
-                        settingsCell.setTextAndValue(item.text, item.subtext, divider);
+                        settingsCell.setTextAndValue(item.text, item.subtext, sameSetting, divider);
                     } else {
                         settingsCell.setText(item.text, divider);
                     }
@@ -729,6 +752,8 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
                 break;
             case VIEW_TYPE_TEXT:
                 TextCell cell = (TextCell) holder.itemView;
+                boolean sameText = ((ValueHolder) holder).bind(item);
+                if (!sameText) cell.resetValuePresentation();
                 if (item.object instanceof TLRPC.Document) {
                     cell.setTextAndSticker(item.text, (TLRPC.Document) item.object, divider);
                 } else if (item.object instanceof String) {
@@ -743,11 +768,11 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
                     }
                 } else {
                     if (item.object instanceof Drawable) {
-                        cell.setTextAndValueAndIcon(item.text, item.textValue, (Drawable) item.object, divider);
+                        cell.setTextAndValueAndIcon(item.text, item.textValue, sameText, (Drawable) item.object, divider);
                     } else if (item.iconResId == 0) {
-                        cell.setTextAndValue(item.text, item.textValue, divider);
+                        cell.setTextAndValue(item.text, item.textValue, sameText, divider);
                     } else {
-                        cell.setTextAndValueAndIcon(item.text, item.textValue, item.iconResId, divider);
+                        cell.setTextAndValueAndIcon(item.text, item.textValue, sameText, item.iconResId, divider);
                     }
                 }
                 // NimarkoGram: re-style the leading icon as a rounded gradient badge when requested. The text
@@ -796,7 +821,6 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
             }
             case VIEW_TYPE_TEXT_CHECK:
                 NotificationsCheckCell checkCell1 = (NotificationsCheckCell) holder.itemView;
-                // Parity with Cherrygram: force multiline layout regardless of explicit \n in subtext.
                 final boolean multiline = true;
                 checkCell1.setAnimationsEnabled(checkCell1.itemId == item.id);
                 checkCell1.setTextAndValueAndCheck(item.text, item.subtext, item.checked, 0, multiline, divider);
@@ -866,7 +890,7 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
                             cell3.setBackground(new LayerDrawable(new Drawable[]{
                                     getThemedColor(Theme.key_dialogBackgroundGray) == Theme.getColor(Theme.key_dialogBackgroundGray, resourcesProvider) ?
                                             new ThemedColorDrawable(Theme.key_dialogBackgroundGray, resourcesProvider) :
-                                    new ColorDrawable(getThemedColor(Theme.key_dialogBackgroundGray)),
+                                            new ColorDrawable(getThemedColor(Theme.key_dialogBackgroundGray)),
                                     shadowDrawable
                             }));
                         } else {
@@ -1216,6 +1240,7 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
             super.draw(canvas);
         }
     }
+
     private void updateColors(RecyclerView.ViewHolder holder) {
         if (holder.itemView instanceof Theme.Colorable) {
             ((Theme.Colorable) holder.itemView).updateColors();
@@ -1307,7 +1332,6 @@ public class UniversalAdapter extends AdapterWithDiffUtils {
     protected int getThemedColor(int key) {
         return Theme.getColor(key, resourcesProvider);
     }
-
 
     private final Theme.ResourcesProvider themedColors = new ThemedColors();
 

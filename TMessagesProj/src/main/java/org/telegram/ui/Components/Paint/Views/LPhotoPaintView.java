@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.ui.Components.Paint.Views;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
@@ -107,6 +106,7 @@ import org.telegram.ui.Components.SizeNotifierFrameLayoutPhoto;
 import org.telegram.ui.Components.ThanosEffect;
 import org.telegram.ui.Components.blur3.drawable.BlurredBackgroundDrawable;
 import org.telegram.ui.PhotoViewer;
+import org.telegram.ui.Stories.recorder.CaptionsController;
 import org.telegram.ui.Stories.recorder.EmojiBottomSheet;
 
 import java.io.File;
@@ -115,8 +115,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
-
 import java.util.HashSet;
+
 public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPhotoPaintView, PaintToolsView.Delegate, EntityView.EntityViewDelegate, PaintTextOptionsView.Delegate, SizeNotifierFrameLayout.SizeNotifierFrameLayoutDelegate, NotificationCenter.NotificationCenterDelegate {
     public PaintCancelView cancelButton;
     public PaintDoneView doneButton;
@@ -146,7 +146,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
     private FrameLayout selectionContainerView;
     public EntitiesContainerView entitiesView;
     private ThanosEffect thanosEffect;
-    private FrameLayout topLayout;
+    private PaintTopBar topLayout;
     public FrameLayout bottomLayout;
     public FrameLayout overlayLayout;
     private FrameLayout pipetteContainerLayout;
@@ -190,9 +190,6 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
     public PaintTextOptionsView textOptionsView;
     private PaintTypefaceListView typefaceListView;
     private ImageView undoButton;
-    private LinearLayout zoomOutButton;
-    private ImageView zoomOutImage;
-    private TextView zoomOutText;
     private TextView undoAllButton;
     private TextView cancelTextButton;
     private TextView doneTextButton;
@@ -232,6 +229,14 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         setDelegate(this);
 
         this.currentAccount = currentAccount;
+        captions = CaptionsController.create(currentAccount, getCaptionsVideoFile(), captionsHost);
+        if (captions != null) {
+            captions.setOnAvailable(() -> {
+                if (stickersSheet != null) {
+                    stickersSheet.updateWidgets();
+                }
+            });
+        }
         this.resourcesProvider = key -> {
             if (key == Theme.key_actionBarDefaultSubmenuBackground) {
                 return 0xFF282829;
@@ -464,6 +469,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         addView(entitiesView);
 
         if (entities != null && !entities.isEmpty()) {
+            CaptionsView restoredCaptions = null;
             for (int a = 0, N = entities.size(); a < N; a++) {
                 VideoEditedInfo.MediaEntity entity = entities.get(a);
                 EntityView view;
@@ -476,6 +482,21 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
                     ViewGroup.LayoutParams layoutParams = view.getLayoutParams();
                     layoutParams.width = entity.viewWidth;
                     layoutParams.height = entity.viewHeight;
+                } else if (entity.type == VideoEditedInfo.MediaEntity.TYPE_CAPTION) {
+                    if (restoredCaptions != null) {
+                        restoredCaptions.addSegment(entity.captionStart, entity.captionEnd, entity.text, entity.captionWords);
+                        continue;
+                    }
+                    CaptionsView captionsView = restoredCaptions = createCaptions();
+                    captionsView.setType(entity.subType);
+                    captionsView.setTypeface(entity.textTypeface);
+                    captionsView.setBaseFontSize(entity.fontSize);
+                    setTextAlignment(captionsView, entity.textAlign);
+                    Swatch swatch = captionsView.getSwatch();
+                    swatch.color = entity.color;
+                    captionsView.setSwatch(swatch);
+                    captionsView.addSegment(entity.captionStart, entity.captionEnd, entity.text, entity.captionWords);
+                    view = captionsView;
                 } else if (entity.type == VideoEditedInfo.MediaEntity.TYPE_TEXT) {
                     TextPaintView textPaintView = createText(false);
                     textPaintView.setType(entity.subType);
@@ -537,13 +558,14 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         };
         addView(selectionContainerView);
 
-        topLayout = new FrameLayout(context);
+        topLayout = new PaintTopBar(context, () -> PhotoViewer.getInstance().zoomOut());
         topLayout.setPadding(dp(12), dp(12), dp(12), dp(12));
         topLayout.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xff000000, 0x00000000}));
         addView(topLayout, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, Gravity.TOP));
 
         undoButton = new ImageView(context);
         undoButton.setImageResource(R.drawable.photo_undo2);
+        undoButton.setContentDescription(LocaleController.getString(R.string.UndoNoCaps));
         undoButton.setPadding(dp(3), dp(3), dp(3), dp(3));
         undoButton.setBackground(Theme.createSelectorDrawable(Theme.ACTION_BAR_WHITE_SELECTOR_COLOR));
         undoButton.setOnClickListener(v -> {
@@ -557,26 +579,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         });
         undoButton.setAlpha(0.6f);
         undoButton.setClickable(false);
-        topLayout.addView(undoButton, LayoutHelper.createFrame(32, 32, Gravity.TOP | Gravity.LEFT, 12, 0, 0, 0));
-
-        zoomOutButton = new LinearLayout(context);
-        zoomOutButton.setOrientation(LinearLayout.HORIZONTAL);
-        zoomOutButton.setBackground(Theme.createSelectorDrawable(0x30ffffff, Theme.RIPPLE_MASK_ROUNDRECT_6DP));
-        zoomOutButton.setPadding(dp(8), 0, dp(8), 0);
-        zoomOutText = new TextView(context);
-        zoomOutText.setTextColor(Color.WHITE);
-        zoomOutText.setTypeface(AndroidUtilities.bold());
-        zoomOutText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16);
-        zoomOutText.setText(LocaleController.getString(R.string.PhotoEditorZoomOut));
-        zoomOutImage = new ImageView(context);
-        zoomOutImage.setImageResource(R.drawable.photo_zoomout);
-        zoomOutButton.addView(zoomOutImage, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL, 0, 0, 8, 0));
-        zoomOutButton.addView(zoomOutText, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
-        zoomOutButton.setAlpha(0);
-        zoomOutButton.setOnClickListener(e -> {
-            PhotoViewer.getInstance().zoomOut();
-        });
-        topLayout.addView(zoomOutButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 32, Gravity.CENTER));
+        topLayout.addStartAction(undoButton, 32, 12);
 
         undoAllButton = new TextView(context);
         undoAllButton.setBackground(Theme.createSelectorDrawable(0x30ffffff, Theme.RIPPLE_MASK_ROUNDRECT_6DP));
@@ -600,7 +603,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
             entitiesView.removeAllViews();
         });
         undoAllButton.setAlpha(0.6f);
-        topLayout.addView(undoAllButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 32, Gravity.RIGHT, 0, 0, 4, 0));
+        topLayout.addEndAction(undoAllButton, LayoutHelper.WRAP_CONTENT, 4);
 
         cancelTextButton = new TextView(context);
         cancelTextButton.setBackground(Theme.createSelectorDrawable(0x30ffffff, Theme.RIPPLE_MASK_ROUNDRECT_6DP));
@@ -622,7 +625,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         });
         cancelTextButton.setAlpha(0);
         cancelTextButton.setVisibility(View.GONE);
-        topLayout.addView(cancelTextButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 32, Gravity.LEFT | Gravity.TOP, 4, 0, 0, 0));
+        topLayout.addStartAction(cancelTextButton, LayoutHelper.WRAP_CONTENT, 4);
 
         doneTextButton = new TextView(context);
         doneTextButton.setBackground(Theme.createSelectorDrawable(0x30ffffff, Theme.RIPPLE_MASK_ROUNDRECT_6DP));
@@ -637,7 +640,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         });
         doneTextButton.setAlpha(0);
         doneTextButton.setVisibility(View.GONE);
-        topLayout.addView(doneTextButton, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 32, Gravity.RIGHT, 0, 0, 4, 0));
+        topLayout.addEndAction(doneTextButton, LayoutHelper.WRAP_CONTENT, 4);
 
         bottomLayout = new BottomLayout(context);
         bottomLayout.setPadding(dp(8), dp(8), dp(8), 0);
@@ -896,6 +899,143 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         return loc[1] + currentEntityView.getHeight() * entitiesView.getScaleY();
     }
 
+
+    protected File getCaptionsVideoFile() {
+        return null;
+    }
+
+    protected long getCaptionsVideoPosition() {
+        return 0;
+    }
+
+    protected void seekCaptionsVideo(long ms) {}
+
+    protected void pauseCaptionsVideo(boolean pause) {}
+
+    protected long getCaptionsTrimStart() {
+        return 0;
+    }
+
+    protected long getCaptionsTrimEnd() {
+        return 0;
+    }
+
+    protected FrameLayout getCaptionsBulletinContainer() {
+        return this;
+    }
+
+    private boolean applyingBrushSwatch;
+    private CaptionsController captions;
+    private EmojiBottomSheet stickersSheet;
+    private final CaptionsController.Host captionsHost = new CaptionsController.Host() {
+        @Override
+        public FrameLayout getEditorView() {
+            return LPhotoPaintView.this;
+        }
+
+        @Override
+        public FrameLayout getBulletinContainer() {
+            return getCaptionsBulletinContainer();
+        }
+
+        @Override
+        public Theme.ResourcesProvider getResourcesProvider() {
+            return resourcesProvider;
+        }
+
+        @Override
+        public CaptionsView createCaptionsView() {
+            return createCaptions();
+        }
+
+        @Override
+        public CaptionsView findCaptionsView() {
+            for (int i = 0; i < entitiesView.getChildCount(); ++i) {
+                if (entitiesView.getChildAt(i) instanceof CaptionsView) {
+                    return (CaptionsView) entitiesView.getChildAt(i);
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void removeEntity(EntityView view) {
+            LPhotoPaintView.this.removeEntity(view);
+        }
+
+        @Override
+        public void appearAnimation(View view) {
+            LPhotoPaintView.this.appearAnimation(view);
+        }
+
+        @Override
+        public long getVideoPosition() {
+            return getCaptionsVideoPosition();
+        }
+
+        @Override
+        public void seekVideo(long ms) {
+            seekCaptionsVideo(ms);
+        }
+
+        @Override
+        public void pauseVideo(boolean pause) {
+            pauseCaptionsVideo(pause);
+        }
+
+        @Override
+        public long getTrimStart() {
+            return getCaptionsTrimStart();
+        }
+
+        @Override
+        public long getTrimEnd() {
+            return getCaptionsTrimEnd();
+        }
+    };
+
+    private void setTextWeightRange(EntityView entity) {
+        if (entity instanceof CaptionsView) {
+            weightChooserView.setMinMax(CaptionsController.MIN_SIZE, CaptionsController.MAX_SIZE);
+        } else {
+            weightChooserView.setMinMax(0.5f, 2f);
+        }
+    }
+
+    private CaptionsView createCaptions() {
+        onTextAdd();
+
+        Size paintingSize = getPaintingSize();
+        PointF position = centerPositionForEntity();
+        position.y *= 1.5f;
+        CaptionsView view = new CaptionsView(getContext(), position, (int) (paintingSize.width / 9 * CaptionsController.DEFAULT_SIZE), new Swatch(Color.WHITE, 1f, colorSwatch.brushWeight), 3);
+        view.setMinMaxFontSize((int) (0.5f * (paintingSize.width / 9f)), (int) (2f * (paintingSize.width / 9f)), () -> {
+            if (weightChooserView != null) {
+                weightChooserView.invalidate();
+            }
+        });
+        view.disableAutoresize(true);
+        view.setStickyX(EntityView.STICKY_CENTER);
+        view.setDelegate(this);
+        view.setMaxWidth((int) (paintingSize.width - 20));
+        view.setTypeface(PersistColorPalette.getInstance(currentAccount).getCurrentTypeface());
+        view.setType(3);
+        if (captions != null) {
+            captions.attach(view);
+        } else {
+            view.setPositionProvider(captionsHost::getVideoPosition);
+            view.setOnEditing(captionsHost::pauseVideo);
+            view.setOnSeek(captionsHost::seekVideo);
+        }
+        entitiesView.addView(view, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT));
+        setTextAlignment(view, PaintTextOptionsView.ALIGN_CENTER);
+        if (currentCropState != null) {
+            view.scale(1.0f / currentCropState.cropScale);
+            view.rotate(-(currentCropState.transformRotation + currentCropState.cropRotate));
+        }
+        return view;
+    }
+
     private TextPaintView createText(boolean select) {
         onTextAdd();
 
@@ -948,6 +1088,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         }
 
         TextPaintView textPaintView = (TextPaintView) currentEntityView;
+        if (textPaintView instanceof CaptionsView && !((CaptionsView) textPaintView).canEdit()) {
+            return;
+        }
         editingText = true;
 
         textPaintView.beginEditing();
@@ -956,15 +1099,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         AndroidUtilities.showKeyboard(view);
     }
 
-    private boolean zoomOutVisible = false;
     @Override
     public void updateZoom(boolean zoomedOut) {
-        boolean shouldBeVisible = !zoomedOut;
-        if (zoomOutVisible != shouldBeVisible) {
-            zoomOutVisible = shouldBeVisible;
-            zoomOutButton.animate().cancel();
-            zoomOutButton.animate().alpha(zoomedOut ? 0f : 1f).setInterpolator(CubicBezierInterpolator.EASE_OUT_QUINT).setDuration(240).start();
-        }
+        topLayout.setZoomVisible(!zoomedOut);
     }
 
     private boolean selectEntity(EntityView entityView) {
@@ -1008,7 +1145,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
 
         if (currentEntityView != null) {
             if (currentEntityView == entityView) {
-                if (!editingText) {
+                if (!editingText && currentEntityView instanceof CaptionsView && !entityView.hadMultitouch()) {
+                    editSelectedTextEntity();
+                } else if (!editingText) {
                     showMenuForEntity(currentEntityView);
                 } else if (currentEntityView instanceof TextPaintView) {
                     AndroidUtilities.showKeyboard(((TextPaintView) currentEntityView).getFocusedView());
@@ -1033,7 +1172,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         currentEntityView = entityView;
         if (oldEntity instanceof TextPaintView) {
             TextPaintView textPaintView = (TextPaintView) oldEntity;
-            if (TextUtils.isEmpty(textPaintView.getText())) {
+            if (TextUtils.isEmpty(textPaintView.getText()) && !(oldEntity instanceof CaptionsView)) {
                 removeEntity(oldEntity);
             }
         }
@@ -1049,6 +1188,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
                 setCurrentSwatch(textPaintView.getSwatch(), true);
 
                 float base = (int) (paintingSize.width / 9);
+                setTextWeightRange(textPaintView);
                 weightChooserView.setValueOverride(new PaintWeightChooserView.ValueOverride() {
                     @Override
                     public float get() {
@@ -1249,7 +1389,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
 
         PersistColorPalette.getInstance(currentAccount).setInTextMode(index == 2);
         colorSwatch.color = PersistColorPalette.getInstance(currentAccount).getCurrentColor();
+        applyingBrushSwatch = index != 2;
         setCurrentSwatch(colorSwatch, true);
+        applyingBrushSwatch = false;
 
         tabsSelectionAnimator = ValueAnimator.ofFloat(0, 1).setDuration(300);
         tabsSelectionAnimator.setInterpolator(CubicBezierInterpolator.DEFAULT);
@@ -1285,7 +1427,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
                     newView.setVisibility(VISIBLE);
                 }
                 if (index == 2) {
-                    weightChooserView.setMinMax(0.5f, 2f);
+                    setTextWeightRange(currentEntityView);
                 } else {
                     Brush brush = renderView.getCurrentBrush();
                     if (brush instanceof Brush.Blurer || brush instanceof Brush.Eraser) {
@@ -1325,9 +1467,13 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         EmojiBottomSheet emojiBottomSheet = new EmojiBottomSheet(getContext(), false, resourcesProvider, false) {
             @Override
             public boolean canShowWidget(Integer id) {
+                if (id == WIDGET_CAPTIONS) {
+                    return captions != null && captions.canAdd();
+                }
                 return id == WIDGET_PHOTO;
             }
         };
+        stickersSheet = emojiBottomSheet;
         emojiBottomSheet.whenDocumentSelected((parentObject, document, isGif) -> {
             StickerView stickerView = createSticker(parentObject, document, true);
             if (isGif) {
@@ -1338,10 +1484,15 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         emojiBottomSheet.whenWidgetSelected(widget -> {
             if (widget == EmojiBottomSheet.WIDGET_PHOTO) {
                 showPhotoAlert();
+            } else if (widget == EmojiBottomSheet.WIDGET_CAPTIONS && captions != null) {
+                captions.add();
             }
             return true;
         });
         emojiBottomSheet.setOnDismissListener(di -> {
+            if (stickersSheet == emojiBottomSheet) {
+                stickersSheet = null;
+            }
             onOpenCloseStickersAlert(false);
             switchTab(wasSelectedIndex);
         });
@@ -1382,7 +1533,6 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
             }
 
         }, false, false, false, resourcesProvider);
-        chatAttachAlert.drawNavigationBar = true;
         chatAttachAlert.setupPhotoPicker(LocaleController.getString(R.string.AddImage));
         chatAttachAlert.setDelegate(new ChatAttachAlert.ChatAttachViewDelegate() {
             long start;
@@ -1530,6 +1680,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         selectionContainerView.measure(MeasureSpec.makeMeasureSpec((int) renderWidth, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((int) renderHeight, MeasureSpec.EXACTLY));
         measureChild(bottomLayout, widthMeasureSpec, heightMeasureSpec);
         measureChild(weightChooserView, widthMeasureSpec, heightMeasureSpec);
+        if (captions != null) {
+            captions.measure(width, height);
+        }
         measureChild(pipetteContainerLayout, widthMeasureSpec, heightMeasureSpec);
         int keyboardPad = Math.max(getPKeyboardHeight(), emojiPadding);
         measureChild(overlayLayout, widthMeasureSpec, MeasureSpec.makeMeasureSpec(height - keyboardPad, MeasureSpec.EXACTLY));
@@ -1693,6 +1846,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
 
     @Override
     public void shutdown() {
+        if (captions != null) {
+            captions.destroy();
+        }
         renderView.shutdown();
         entitiesView.setVisibility(GONE);
         selectionContainerView.setVisibility(GONE);
@@ -1800,6 +1956,12 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
                 }
                 EntityView entity = (EntityView) v;
                 PointF position = entity.getPosition();
+                if (entity instanceof CaptionsView) {
+                    if (entities != null) {
+                        ((CaptionsView) entity).toMediaEntities(entities, entitiesView.getMeasuredWidth(), entitiesView.getMeasuredHeight());
+                    }
+                    continue;
+                }
                 if (entities != null) {
                     VideoEditedInfo.MediaEntity mediaEntity = new VideoEditedInfo.MediaEntity();
                     if (entity instanceof TextPaintView) {
@@ -2349,7 +2511,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
         }
 
         if (currentEntityView instanceof TextPaintView) {
-            ((TextPaintView) currentEntityView).setSwatch(new Swatch(swatch.color, swatch.colorLocation, swatch.brushWeight));
+            if (!applyingBrushSwatch) {
+                ((TextPaintView) currentEntityView).setSwatch(new Swatch(swatch.color, swatch.colorLocation, swatch.brushWeight));
+            }
         }
     }
 
@@ -2699,7 +2863,7 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
                 parent.addView(flipView, LayoutHelper.createLinear(LayoutHelper.WRAP_CONTENT, 48));
             }
 
-            if (!(entityView instanceof PhotoView)) {
+            if (!(entityView instanceof PhotoView) && !(entityView instanceof CaptionsView)) {
                 TextView duplicateView = new TextView(getContext());
                 ThemeBind.textColor(duplicateView, Theme.key_actionBarDefaultSubmenuItem, resourcesProvider);
                 duplicateView.setBackgroundDrawable(Theme.getSelectorDrawable(false));
@@ -3645,6 +3809,9 @@ public class LPhotoPaintView extends SizeNotifierFrameLayoutPhoto implements IPh
     @Override
     protected void onDetachedFromWindow() {
         destroyed = true;
+        if (captions != null) {
+            captions.onDetached();
+        }
         super.onDetachedFromWindow();
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.customTypefacesLoaded);
     }

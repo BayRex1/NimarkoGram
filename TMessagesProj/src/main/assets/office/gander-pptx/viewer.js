@@ -1,6 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
-/* Modifications Copyright (C) 2026 Ettacent */
 (() => {
   'use strict';
 
@@ -16,6 +14,7 @@
 
   const root = document.documentElement,result = document.getElementById('result');
   const status = document.getElementById('vw-status');
+  let statusLabels = {};
   const color = (value) => '#' + (Number(value) >>> 0).toString(16).padStart(8, '0').slice(-6);
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Number(n) || 0));
   let started = false,active = false,ready = false,finished = false,paused = false,allowCopy = false;
@@ -306,21 +305,25 @@
     if (!active || error?.officeCancelled) return;
     const code = Number.isInteger(error?.officeCode) ? clamp(error.officeCode, 1, 5) : 3;
     post({ type: 'error', code, renderer: 'gander-pptx', fallbackRequired: code === 3, featureCodes: [error?.feature || 'rendererFailure'] });
-    dispose();status.className = 'vw-status vw-error';status.style.display = '';status.textContent = code === 3 ? 'This presentation needs the original reader.' : 'Could not open this presentation.';
+    dispose();status.className = 'vw-status vw-error';status.style.display = '';
+    status.textContent = (code === 3 ? statusLabels.anotherReader : statusLabels.failed) || '';
+    status.hidden = !status.textContent;
   }
   function searchState(pending) {post({ type: 'search', revision, count: 0, index: -1, truncated: queryClipped, pending });}
+  let restoreMatch = -1;
   vwFind.setSink((message) => {
     if (!ready || !live() || appliedRevision !== revision || appliedQuery !== query) return;
     const a = /^(\d+) (\d+) ([01]) ([01])$/.exec(String(message));if (!a) return;
     post({ type: 'search', revision, count: +a[2], index: +a[1] - 1, pending: a[3] === '0', truncated: queryClipped || a[4] === '1' });scheduleFrame();
   });
   function applyQuery() {
-    if (!ready || !live()) return;appliedRevision = -1;vwFind.setPaused(false);vwFind.command('q' + query);appliedQuery = query;appliedRevision = revision;
+    if (!ready || !live()) return;appliedRevision = -1;vwFind.setPaused(false);vwFind.command('q' + query, restoreMatch);restoreMatch = -1;appliedQuery = query;appliedRevision = revision;
     if (findSteps) {vwFind.step(findSteps);findSteps = 0;}vwFind.report();
   }
   function setQuery(message) {
     if (!Number.isInteger(message.revision) || message.revision < revision || message.revision > 2147483647) return;
     cancelPageNavigation();
+    restoreMatch = message.restoreMatch;
     revision = message.revision;findSteps = 0;const text = typeof message.query === 'string' ? message.query : '';let end = Math.min(text.length, 4096);
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
     query = text.slice(0, end).replace(/\s+/g, ' ').trim();queryClipped = end < text.length;
@@ -363,6 +366,10 @@
   }
   async function open(message) {
     if (started) return;started = active = true;++generation;
+    statusLabels = message.statusLabels || {};
+    status.lang = message.statusLanguage || '';
+    status.textContent = statusLabels.opening || '';
+    status.hidden = !status.textContent;
     paper = OfficePptxPaper.create({ live: () => active, epoch: () => generation, paused: () => paused || document.hidden,
       createURL: (blob) => {const url = createURL(blob);urls.add(url);return url;},
       revokeURL: (url) => {urls.delete(url);URL.revokeObjectURL(url);},

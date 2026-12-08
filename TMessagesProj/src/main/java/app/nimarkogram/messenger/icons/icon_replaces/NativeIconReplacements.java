@@ -16,8 +16,8 @@ final class NativeIconReplacements {
             add(pack, R.drawable.camera_moon_solar, R.drawable.ng_core_camera_moon_solar_liquid);
             add(pack, R.drawable.camera_panorama_solar, R.drawable.ng_core_camera_panorama_solar_liquid);
             add(pack, R.drawable.camera_sun_solar, R.drawable.ng_core_camera_sun_solar_liquid);
-            add(pack, R.drawable.cg_settings_archive_solar, R.drawable.ng_core_cg_settings_archive_solar_liquid);
-            add(pack, R.drawable.cg_settings_saved_solar, R.drawable.ng_core_cg_settings_saved_solar_liquid);
+            add(pack, R.drawable.ng_settings_archive_solar, R.drawable.ng_core_settings_archive_solar_liquid);
+            add(pack, R.drawable.ng_settings_saved_solar, R.drawable.ng_core_settings_saved_solar_liquid);
             add(pack, R.drawable.community_requests_outline_24, R.drawable.ng_core_community_requests_outline_24_liquid);
             add(pack, R.drawable.dialog_media_checklist_20, R.drawable.ng_core_dialog_media_checklist_20_liquid);
             add(pack, R.drawable.dialog_media_game_20, R.drawable.ng_core_dialog_media_game_20_liquid);
@@ -228,8 +228,8 @@ final class NativeIconReplacements {
             add(pack, R.drawable.camera_moon_solar, R.drawable.ng_core_camera_moon_solar_plumpy);
             add(pack, R.drawable.camera_panorama_solar, R.drawable.ng_core_camera_panorama_solar_plumpy);
             add(pack, R.drawable.camera_sun_solar, R.drawable.ng_core_camera_sun_solar_plumpy);
-            add(pack, R.drawable.cg_settings_archive_solar, R.drawable.ng_core_cg_settings_archive_solar_plumpy);
-            add(pack, R.drawable.cg_settings_saved_solar, R.drawable.ng_core_cg_settings_saved_solar_plumpy);
+            add(pack, R.drawable.ng_settings_archive_solar, R.drawable.ng_core_settings_archive_solar_plumpy);
+            add(pack, R.drawable.ng_settings_saved_solar, R.drawable.ng_core_settings_saved_solar_plumpy);
             add(pack, R.drawable.community_requests_outline_24, R.drawable.ng_core_community_requests_outline_24_plumpy);
             add(pack, R.drawable.dialog_media_checklist_20, R.drawable.ng_core_dialog_media_checklist_20_plumpy);
             add(pack, R.drawable.dialog_media_game_20, R.drawable.ng_core_dialog_media_game_20_plumpy);
@@ -349,8 +349,8 @@ final class NativeIconReplacements {
             add(pack, R.drawable.photo_rectangle, R.drawable.ng_core_photo_rectangle_plumpy);
             add(pack, R.drawable.photo_rectangle_fill, R.drawable.ng_core_photo_rectangle_fill_plumpy);
             add(pack, R.drawable.pill_cache, R.drawable.ng_core_pill_cache_plumpy);
-            add(pack, R.drawable.pill_proxy, R.drawable.ng_core_pill_proxy_plumpy);
-            add(pack, R.drawable.pill_proxy_off, R.drawable.ng_core_pill_proxy_off_plumpy);
+            add(pack, R.drawable.pill_proxy, R.drawable.outline_shield_check_plumpy);
+            add(pack, R.drawable.pill_proxy_off, R.drawable.outline_shield_plain_24_plumpy);
             add(pack, R.drawable.pill_weather, R.drawable.ng_core_pill_weather_plumpy);
             add(pack, R.drawable.premium_ai_editor, R.drawable.ng_core_premium_ai_editor_plumpy);
             add(pack, R.drawable.premium_rich_editor, R.drawable.ng_core_premium_rich_editor_plumpy);

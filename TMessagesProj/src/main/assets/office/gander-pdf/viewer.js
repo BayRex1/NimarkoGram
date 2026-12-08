@@ -1,9 +1,8 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
-/* Modifications Copyright (C) 2026 Ettacent */
 (function () {
   'use strict';
   var root = document.documentElement;
+  var status = document.getElementById('vw-status'), statusLabels = {};
   var active = false,started = false,paused = false,ready = false,finished = false;
   var nativeAllowCopy = false,pdfAllowCopy = true,allowCopy = false;
   var generation = 0,count = 0,index = 0,initialIndex = 0,scale = 1,baseScale = 1;
@@ -124,6 +123,7 @@
     scheduleFrame();
   }
   function scheduleFrame() {
+    discardMovedResumePage();
     frameDirty = true;
     if (!visible() || !ready || awaitingAck || frameTask) return;
     frameTask = requestAnimationFrame(function () {
@@ -155,12 +155,24 @@
     const vv = window.visualViewport;
     return { x: vv?.pageLeft ?? scrollX, y: vv?.pageTop ?? scrollY };
   }
-  function cancelPageNavigation() {
-    pageRequest = enginePageRequest = null;
+  function discardMovedResumePage() {
+    const r = pageRequest, vv = window.visualViewport;
+    if (r?.resumeWidth !== undefined && (!vv || vv.pageLeft !== r.x || vv.pageTop !== r.y ||
+        vv.width !== r.resumeWidth || vv.height !== r.viewportHeight || vv.scale !== r.viewportScale ||
+        topInset !== r.topInset || bottomInset !== r.bottomInset)) pageRequest = null;
+  }
+  function cancelPageNavigation(forPause = false) {
+    const vv = window.visualViewport;
+    if (forPause && vv && pageRequest && !pageRequest.moving && requestedPage() !== null) {
+      pageRequest = { index: pageRequest.index, ...pagePoint(), resumeWidth: vv.width, topInset, bottomInset,
+        viewportHeight: vv.height, viewportScale: vv.scale, extent: root.scrollHeight };
+    } else pageRequest = null;
+    enginePageRequest = null;
     cancelAnimationFrame(pageTask);pageTask = 0;
     window.OfficePdf?.cancelNavigation?.();
   }
   function requestedPage() {
+    discardMovedResumePage();
     if (!pageRequest) return null;
     if (!pageRequest.moving && !OfficePdf.retainPageRequest(pageRequest)) pageRequest = null;
     return pageRequest?.index ?? null;
@@ -242,9 +254,9 @@
   function fail(code, features) {
     if (!active) return;
     post({ type: 'error', code: code, renderer: 'gander-pdf', fallbackRequired: true, featureCodes: features || [] });
-    var status = document.getElementById('vw-status');
     status.className = 'vw-status vw-error';status.style.display = '';
-    status.textContent = code === 4 ? 'This PDF needs the native reader for its protection.' : 'Opening this PDF in the native reader is required.';
+    status.textContent = statusLabels.nativePdf || '';
+    status.hidden = !status.textContent;
     cancel(false);
   }
   window.officePdfFailure = function (e) {
@@ -295,8 +307,26 @@
       });
     });
   };
+  var restoreMatch = -1, reportedMatch = -1;
   window.officePdfSearch = function (hits, at, pending, truncated) {
     if (!visible() || !ready || appliedRevision !== queryRevision) return;
+    reportedMatch = at;
+    if (restoreMatch >= 0) {
+      if (restoreMatch < hits || !pending) {
+        var target = Math.min(restoreMatch, hits - 1),revision = queryRevision;
+        if (target >= 0 && target !== at) {
+          queueMicrotask(function () {
+            if (restoreMatch < 0 || revision !== queryRevision || !visible()) return;
+            restoreMatch = -1;
+            OfficePdf.find(target - reportedMatch, false);
+          });
+          return;
+        }
+        restoreMatch = -1;
+      } else {
+        at = -1;
+      }
+    }
     post({ type: 'search', revision: queryRevision, count: hits, index: at, pending: pending, truncated: truncated });
     scheduleFrame();
   };
@@ -363,6 +393,10 @@
   async function open(m) {
     if (started) return;
     started = active = true;generation++;
+    statusLabels = m.statusLabels || {};
+    status.lang = m.statusLanguage || '';
+    status.textContent = statusLabels.opening || '';
+    status.hidden = !status.textContent;
     if (typeof m.password === 'string') {
       if (m.password.length > 4096) {fail(4, ['passwordLengthLimit']);return;}
       initialPassword = m.password;
@@ -390,7 +424,7 @@
     } catch (_) {if (active) fail(1, ['documentReadFailure']);}
   }
   function suspend() {
-    cancelPageNavigation();
+    cancelPageNavigation(true);
     clearLoadTimeout();cancelAnimationFrame(frameTask);frameTask = 0;awaitingAck = 0;frameDirty = true;
     if (window.OfficePdf) OfficePdf.setPaused(true);
   }
@@ -418,12 +452,14 @@
         var end = Math.min(query.length, 4096);
         if (end < query.length && end > 0 && /[\uD800-\uDBFF]/.test(query[end - 1]) && /[\uDC00-\uDFFF]/.test(query[end])) --end;
         query = query.slice(0, end).replace(/\s+/g, ' ').trim();
-        queryReveal = !!query;
+        restoreMatch = query && Number.isInteger(m.restoreMatch) && m.restoreMatch >= 0 ? m.restoreMatch : -1;
+        queryReveal = !!query && restoreMatch < 0;
         if (!query) cancelReveal();
         if (!ready || !visible()) post({ type: 'search', revision: queryRevision, count: 0, index: -1, pending: true, truncated: false });
         sendQuery();break;
       case 'find':
         if (m.revision !== queryRevision) break;
+        restoreMatch = -1;
         cancelPageNavigation();
         pendingSteps = clamp(pendingSteps + (m.forward === false ? -1 : 1), -1000, 1000);
         findReveal = true;
@@ -458,6 +494,6 @@
   addEventListener('pagehide', function () {cancel(true);});
   document.addEventListener('visibilitychange', function () {if (document.hidden) suspend();else resume();});
   protection(false);
-  window.OfficeViewer = Object.freeze({ command: command, stopScrolling: function () {cancelPageNavigation();cancelReveal();scheduleFrame();}, getNativeScale: function () {return visible() && ready && window.visualViewport ? visualViewport.scale / baseScale : 0;}, getNativeZoomState: function () {return [visible() && ready && window.visualViewport ? visualViewport.scale / baseScale : 0, window.visualViewport ? visualViewport.scale : 0, window.devicePixelRatio || 1];} });
+  window.OfficeViewer = Object.freeze({ command: command, stopScrolling: function (forPause) {cancelPageNavigation(forPause);cancelReveal();scheduleFrame();}, getNativeScale: function () {return visible() && ready && window.visualViewport ? visualViewport.scale / baseScale : 0;}, getNativeZoomState: function () {return [visible() && ready && window.visualViewport ? visualViewport.scale / baseScale : 0, window.visualViewport ? visualViewport.scale : 0, window.devicePixelRatio || 1];} });
   post({ type: 'bridgeReady' });
 })();

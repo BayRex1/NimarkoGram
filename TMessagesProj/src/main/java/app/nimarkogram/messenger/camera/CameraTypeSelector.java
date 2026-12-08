@@ -9,8 +9,6 @@
  * NimarkoGram modifications:
  * Copyright Ettacent, 2026.
  *
- * Portions derived from Cherrygram:
- * Copyright github.com/arsLan4k1390, 2022-2026.
  */
 
 package app.nimarkogram.messenger.camera;
@@ -58,8 +56,8 @@ public class CameraTypeSelector extends LinearLayout {
     String[] strings = new String[]{
             "Telegram",
             "CameraX",
-            "Camera 2 (Telegram)",
-            "System",
+            "Camera2",
+            org.telegram.messenger.LocaleController.getString(R.string.NM_CameraTypeSystem),
     };
 
     int[] icons = new int[]{

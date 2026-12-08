@@ -47,6 +47,8 @@ import androidx.webkit.WebViewRenderProcessClient;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import org.telegram.messenger.LocaleController;
+import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.ui.Components.blur3.capture.IBlur3Hash;
 
@@ -75,7 +77,8 @@ import java.util.function.IntConsumer;
 public final class OfficeDocumentView extends FrameLayout {
     public static final int ERROR_FILE = 1, ERROR_TOO_LARGE = 2, ERROR_WEBVIEW = 3,
             ERROR_PASSWORD = 4, ERROR_TIMEOUT = 5;
-    private static final int MAX_COUNT = 100000, MAX_MESSAGE = 262144, MAX_QUERY = 4096;
+    private static final int MAX_COUNT = 100000, MAX_MESSAGE = 262144;
+    static final int MAX_QUERY = 4096;
     private static final boolean DOM_DOCX_READER_ENABLED = true;
     private static final boolean DOM_XLSX_READER_ENABLED = true;
     private static final boolean DOM_PPTX_READER_ENABLED = true;
@@ -114,6 +117,7 @@ public final class OfficeDocumentView extends FrameLayout {
         final boolean nativeGestures;
         final String assetRoot;
         String password;
+        boolean passwordSupplied;
         boolean cancelled;
         byte[] document;
         Set<String> assets = Collections.emptySet();
@@ -232,6 +236,7 @@ public final class OfficeDocumentView extends FrameLayout {
     private boolean preserveReadingImages = true;
     private String[] names = new String[0];
     private String query = "";
+    private int restoreSearchMatch = -1;
     private Runnable timeout;
     private Runnable pendingStartup;
     private Session preparingSession;
@@ -345,6 +350,19 @@ public final class OfficeDocumentView extends FrameLayout {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         invalidate();
+        confirmReturnedPdfWindow();
+    }
+
+    @Override protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == VISIBLE) confirmReturnedPdfWindow();
+    }
+
+    private void confirmReturnedPdfWindow() {
+        if (readyDelivered && !paused && !resumeVisualPending && isAttachedToWindow() && isShown()
+                && getWindowVisibility() == VISIBLE && session != null && session.domReader && "pdf".equals(session.format)) {
+            beginResumeVisual();
+        }
     }
 
     @Override protected void onDetachedFromWindow() {
@@ -368,6 +386,7 @@ public final class OfficeDocumentView extends FrameLayout {
         Session target = new Session(++generation, file, kind,
                 allowDomReader && domReaderEnabled(kind));
         target.password = password;
+        target.passwordSupplied = password != null && !password.isEmpty();
         session = target;
         if (file == null) {
             post(target, () -> fail(target, ERROR_FILE));
@@ -445,7 +464,6 @@ public final class OfficeDocumentView extends FrameLayout {
             if (!OsConstants.S_ISREG(stat.st_mode)) throw new OfficeInput.InputException(ERROR_FILE);
             if (!"pdf".equals(format) && stat.st_size > OfficeInput.MAX_COMPRESSED) throw new OfficeInput.InputException(ERROR_TOO_LARGE);
             FileInputStream input = new FileInputStream(fd);
-            fd = null;
             try (FileInputStream owned = input) {
                 if ("pdf".equals(format)) {
                     return PdfWebInput.read(owned, stat.st_size, Runtime.getRuntime().maxMemory(), deadline, () -> {
@@ -739,14 +757,22 @@ public final class OfficeDocumentView extends FrameLayout {
                 if (target.domReader && !target.nativeGestures
                         && !"xlsx-local-v1".equals(json.opt("gestureMode"))) {
                     String pendingQuery = query;
+                    int match = restoreSearchMatch;
                     open(target.file, target.format, initialIndex, false, null);
-                    setQuery(pendingQuery);
+                    setQuery(pendingQuery, match);
                     return;
                 }
                 bridgeReady = true;
                 JSONObject open = colors(command("open"));
                 open.put("format", format).put("index", initialIndex).put("allowCopy", allowCopy)
                         .put("motionEnabled", motionEnabled()).put("nativeGestures", target.nativeGestures);
+                Locale uiLocale = LocaleController.getInstance().getCurrentLocale();
+                open.put("statusLanguage", (uiLocale == null ? Locale.getDefault() : uiLocale).toLanguageTag());
+                open.put("statusLabels", new JSONObject()
+                        .put("opening", LocaleController.getString(R.string.NM_DocStatusOpening))
+                        .put("failed", LocaleController.getString(R.string.NM_DocOpenError))
+                        .put("anotherReader", LocaleController.getString(R.string.NM_DocStatusAnotherReader))
+                        .put("nativePdf", LocaleController.getString(R.string.NM_DocStatusNativePdf)));
                 if (target.domReader && !target.nativeGestures) open.put("gestureMode", "xlsx-local-v1");
                 if ("pdf".equals(format) && target.password != null) open.put("password", target.password);
                 target.password = null;
@@ -761,15 +787,18 @@ public final class OfficeDocumentView extends FrameLayout {
                     fail(target, ERROR_PASSWORD);
                 }
             } else if ("error".equals(type)) {
-                if (target.domReader && !ready && Boolean.TRUE.equals(json.opt("fallbackRequired"))) {
+                if (target.domReader && Boolean.TRUE.equals(json.opt("fallbackRequired"))) {
                     if ("pdf".equals(target.format)) {
                         requireNativePdf(target);
                         return;
                     }
-                    String pendingQuery = query;
-                    open(target.file, target.format, initialIndex, false, null);
-                    setQuery(pendingQuery);
-                    return;
+                    if (!ready) {
+                        String pendingQuery = query;
+                        int match = restoreSearchMatch;
+                        open(target.file, target.format, initialIndex, false, null);
+                        setQuery(pendingQuery, match);
+                        return;
+                    }
                 }
                 fail(target, integer(json, "code", ERROR_FILE, ERROR_TIMEOUT));
             } else if (bridgeReady && "ready".equals(type) && !ready) {
@@ -792,7 +821,7 @@ public final class OfficeDocumentView extends FrameLayout {
                 ready = true;
                 sendInsets();
                 if (!active(target)) return;
-                send(command("query").put("query", query).put("revision", queryRevision));
+                sendQuery();
                 if (active(target) && paused) send(command("pause"));
                 reveal(target);
             } else if (ready && "nativeZoomActivityAck".equals(type)) {
@@ -1014,8 +1043,14 @@ public final class OfficeDocumentView extends FrameLayout {
         long transaction = resumeGeneration, revision = resumeVisualRevision, palette = colorGeneration;
         resumeVisualInFlight = true;
         try {
-            view.evaluateJavascript("void 0;", result -> {
+            final boolean pdf = target.domReader && "pdf".equals(target.format);
+            final String barrier = pdf ? "!!(window.OfficePdf && OfficePdf.restoreViewport(" + transaction + "))" : "void 0;";
+            view.evaluateJavascript(barrier, result -> {
                 if (!resumeVisualCurrent(target, view, transaction, revision, palette)) return;
+                if (pdf && !"true".equals(result)) {
+                    invalidateResumeVisual();
+                    return;
+                }
                 if (listener != null && !listener.isResumeFrameStateSettled()) {
                     invalidateResumeVisual();
                     return;
@@ -1065,6 +1100,8 @@ public final class OfficeDocumentView extends FrameLayout {
                         .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
             } else if (alpha < 1f) view.setAlpha(1f);
         }
+        releaseContentRenderNode();
+        view.invalidate();
         invalidate();
     }
 
@@ -1482,6 +1519,10 @@ public final class OfficeDocumentView extends FrameLayout {
     }
 
     public void setQuery(String value) {
+        setQuery(value, -1);
+    }
+
+    void setQuery(String value, int matchToRestore) {
         requireMain();
         int end = value == null ? 0 : Math.min(value.length(), MAX_QUERY);
         if (value != null && end < value.length() && end > 0
@@ -1489,9 +1530,17 @@ public final class OfficeDocumentView extends FrameLayout {
         String next = value == null ? "" : value.substring(0, end);
         if (query.equals(next)) return;
         query = next;
+        restoreSearchMatch = matchToRestore;
         queryRevision = (queryRevision + 1) & Integer.MAX_VALUE;
-        try { if (ready) send(command("query").put("query", query).put("revision", queryRevision)); } catch (JSONException ignored) {}
+        try { if (ready) sendQuery(); } catch (JSONException ignored) {}
     }
+    private void sendQuery() throws JSONException {
+        JSONObject message = command("query").put("query", query).put("revision", queryRevision);
+        if (restoreSearchMatch >= 0) message.put("restoreMatch", restoreSearchMatch);
+        restoreSearchMatch = -1;
+        send(message);
+    }
+
     public void findNext(boolean forward) {
         requireMain();
         try { if (ready) send(command("find").put("forward", forward).put("revision", queryRevision)); } catch (JSONException ignored) {}
@@ -1578,6 +1627,10 @@ public final class OfficeDocumentView extends FrameLayout {
         try { send(command("protection").put("allowCopy", value)); } catch (JSONException ignored) {}
     }
     public void stopScrolling() {
+        stopScrolling(false);
+    }
+
+    void stopScrolling(boolean forPause) {
         requireMain();
         cancelNativeZoom();
         WebView view = webView;
@@ -1588,7 +1641,7 @@ public final class OfficeDocumentView extends FrameLayout {
             dispatchTouchEvent(cancel);
             view.onTouchEvent(cancel);
             view.flingScroll(0, 0);
-            view.evaluateJavascript("window.OfficeViewer && window.OfficeViewer.stopScrolling && window.OfficeViewer.stopScrolling();", null);
+            view.evaluateJavascript("window.OfficeViewer && window.OfficeViewer.stopScrolling && window.OfficeViewer.stopScrolling(" + forPause + ");", null);
         } catch (RuntimeException | LinkageError e) {
             fail(session, ERROR_WEBVIEW);
         } finally {
@@ -1623,6 +1676,7 @@ public final class OfficeDocumentView extends FrameLayout {
             handler.removeCallbacks(timeout);
         }
         send(command("pause"));
+        releaseContentRenderNode();
         try { if (webView != null) webView.onPause(); } catch (RuntimeException | LinkageError e) { fail(session, ERROR_WEBVIEW); }
     }
     public void resume() {
@@ -1652,6 +1706,10 @@ public final class OfficeDocumentView extends FrameLayout {
     }
     private void fail(Session target, int code) {
         if (!active(target)) return;
+        if ("pdf".equals(target.format) && (code == ERROR_WEBVIEW || code == ERROR_TIMEOUT || code == ERROR_TOO_LARGE)) {
+            requireNativePdf(target);
+            return;
+        }
         close();
         if (listener != null) listener.onFailure(code);
     }
@@ -1659,7 +1717,12 @@ public final class OfficeDocumentView extends FrameLayout {
     private void requireNativePdf(Session target) {
         if (!active(target) || !"pdf".equals(target.format)) return;
         close();
-        if (listener != null) listener.onNativePdfRequired();
+        if (listener == null) return;
+        if (Build.VERSION.SDK_INT < 35 && target.passwordSupplied) {
+            listener.onFailure(ERROR_WEBVIEW);
+        } else {
+            listener.onNativePdfRequired();
+        }
     }
 
     public void close() {
@@ -1718,6 +1781,7 @@ public final class OfficeDocumentView extends FrameLayout {
         scale = 1;
         nativeFitScale = 0;
         query = "";
+        restoreSearchMatch = -1;
     }
 
     private static void requireMain() {

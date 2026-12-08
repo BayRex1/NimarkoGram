@@ -87,6 +87,26 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
         setInsets(insets, lastInsets != null);
     }
 
+    public float getHolderAnimatedImeBottomInset() {
+        return insetsImeRect.getBottom();
+    }
+
+    public boolean isSystemImeAnimating() {
+        return animatedInsetsProvider != null && animatedInsetsProvider.hasActiveAnimations();
+    }
+
+    public float getSystemAnimatedImeBottomInset() {
+        return animatedImeInset;
+    }
+
+    public boolean isAnimating() {
+        return insetsAnimator.isAnimating();
+    }
+
+    public void setInsetsWithoutAnimation(@Nullable WindowInsetsCompat insets) {
+        setInsets(insets, false);
+    }
+
     @Nullable
     protected WindowInsetsCompat filterInsets(@Nullable WindowInsetsCompat insets) {
         return insets;
@@ -176,7 +196,7 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
 
     @Override
     public float getAnimatedMaxBottomInset() {
-        if (animatedInsetsProvider != null && activeAnimations > 0) {
+        if (usesAnimatedInsets()) {
             return Math.max(animatedImeInset, insetsMaxRect.getBottom());
         }
 
@@ -185,7 +205,7 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
 
     @Override
     public int getCurrentMaxBottomInset() {
-        if (animatedInsetsProvider != null && activeAnimations > 0) {
+        if (usesAnimatedInsets()) {
             return Math.max(animatedImeInset, Math.max(getInsets(WindowInsetsCompat.Type.ime() | org.telegram.messenger.WindowInsetsCompatibility.systemBars()).bottom, inAppKeyboardHeight));
         }
 
@@ -194,7 +214,7 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
 
     @Override
     public float getAnimatedImeBottomInset() {
-        if (animatedInsetsProvider != null && activeAnimations > 0) {
+        if (usesAnimatedInsets()) {
             return Math.max(animatedImeInset, insetsImeRect.getBottom());
         }
 
@@ -264,11 +284,23 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
     private @Nullable WindowAnimatedInsetsProvider animatedInsetsProvider;
     private @Nullable View animatedInsetsProviderTarget;
     private int animatedImeInset;
+    private @Nullable Runnable pendingFinalInsets;
 
     public void setupAnimatedInsetsProvider(WindowAnimatedInsetsProvider provider, View target) {
+        if (animatedInsetsProvider == provider && animatedInsetsProviderTarget == target) {
+            return;
+        }
+        if (animatedInsetsProvider != null && animatedInsetsProvider != provider) {
+            animatedInsetsProvider.unsubscribeFromWindowInsetsAnimation(this);
+        }
+        if (animatedInsetsProviderTarget != null && pendingFinalInsets != null) {
+            animatedInsetsProviderTarget.removeCallbacks(pendingFinalInsets);
+        }
+        pendingFinalInsets = null;
         animatedInsetsProvider = provider;
         animatedInsetsProviderTarget = target;
-        animatedInsetsProvider.subscribeToWindowInsetsAnimation(this);
+        animatedImeInset = 0;
+        provider.subscribeToWindowInsetsAnimation(this);
     }
 
     @Override
@@ -283,22 +315,44 @@ public class WindowInsetsStateHolder implements WindowInsetsProvider, WindowInse
         onUpdateListener.run();
     }
 
-    private int activeAnimations;
+    private boolean usesAnimatedInsets() {
+        return animatedInsetsProvider != null && (pendingFinalInsets != null || animatedInsetsProvider.hasActiveAnimations());
+    }
 
-    @Override
-    public void onAnimatedInsetsStarted() {
-        activeAnimations++;
+    public void reset() {
+        AndroidUtilities.cancelRunOnUIThread(closeInAppKeyboard);
+        inAppKeyboardState = IN_APP_IME_STATE_HIDDEN;
+        inAppKeyboardHeight = 0;
+        inAppKeyboardViewHeight = 0;
+        animatedImeInset = 0;
+        lastInsets = null;
+        setInsets(null, false);
+    }
+
+    private boolean useLastInsetsOnAnimationEnd;
+
+    public void setUseLastInsetsOnAnimationEnd(boolean value) {
+        useLastInsetsOnAnimationEnd = value;
     }
 
     @Override
     public void onAnimatedInsetsFinished() {
-        if (animatedInsetsProviderTarget != null) {
-            animatedInsetsProviderTarget.postOnAnimation(() -> {
-                activeAnimations--;
-                if (activeAnimations == 0) {
-                    setInsets(WindowAnimatedInsetsProvider.calculateWindowInsets(animatedInsetsProviderTarget), false);
-                }
-            });
+        final View target = animatedInsetsProviderTarget;
+        final WindowAnimatedInsetsProvider provider = animatedInsetsProvider;
+        if (target == null || provider == null || pendingFinalInsets != null) {
+            return;
         }
+        final Runnable request = new Runnable() {
+            @Override public void run() {
+                if (pendingFinalInsets != this) return;
+                pendingFinalInsets = null;
+                if (!provider.hasActiveAnimations()) {
+                    animatedImeInset = 0;
+                    setInsets(useLastInsetsOnAnimationEnd ? lastInsets : WindowAnimatedInsetsProvider.calculateWindowInsets(target), false);
+                }
+            }
+        };
+        pendingFinalInsets = request;
+        target.postOnAnimation(request);
     }
 }

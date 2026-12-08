@@ -1,10 +1,6 @@
 
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/*
- * Copyright github.com/arsLan4k1390, 2022-2026.
- * Licensed under GNU GPL v2 or later. See LICENSE.
- */
 package app.nimarkogram.messenger.utils.chats;
 
 import androidx.annotation.Nullable;
@@ -20,7 +16,7 @@ import java.util.ArrayList;
 
 import app.nimarkogram.messenger.AppConfig;
 import app.nimarkogram.messenger.security.AppBiometricPrompt;
-import app.nimarkogram.messenger.utils.CGCompat;
+import app.nimarkogram.messenger.utils.BiometricAccessGuard;
 import app.nimarkogram.messenger.utils.LockedChats;
 
 public final class ChatsPasswordHelper {
@@ -37,7 +33,7 @@ public final class ChatsPasswordHelper {
 
     public static boolean isChatLocked(int currentAccount, long dialogId) {
         if (isSavedMessagesProtected(currentAccount, dialogId)) return true;
-        return CGCompat.isChatLocked(currentAccount, dialogId);
+        return BiometricAccessGuard.isChatLocked(currentAccount, dialogId);
     }
 
     public static boolean isChatLocked(@Nullable MessageObject messageObject) {

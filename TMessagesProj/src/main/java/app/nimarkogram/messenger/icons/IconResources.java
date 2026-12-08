@@ -1,10 +1,5 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/*
- * Ported from Cherrygram (uz.unnarsx.cherrygram.core.icons.CGUIResources).
- * Originally Copyright github.com/arsLan4k1390, 2022-2026. GPL v2+.
- * Ported to Java for NimarkoGram.
- */
 
 package app.nimarkogram.messenger.icons;
 
@@ -16,13 +11,29 @@ import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.PorterDuff;
 import android.graphics.drawable.BitmapDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.SparseArray;
+import android.util.Size;
+import android.util.TypedValue;
+import android.view.View;
+import android.view.ViewGroup;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Utilities;
+
 import android.annotation.SuppressLint;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
@@ -30,8 +41,8 @@ import android.graphics.drawable.Drawable;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
-
 import java.util.function.BooleanSupplier;
+
 import app.nimarkogram.messenger.AppConfig;
 import app.nimarkogram.messenger.icons.icon_replaces.BaseIconReplace;
 import app.nimarkogram.messenger.icons.icon_replaces.NoIconReplace;
@@ -43,10 +54,16 @@ import app.nimarkogram.messenger.icons.icon_replaces.PlumpyFullReplace;
 public class IconResources extends Resources {
 
     private static final int CACHE_LIMIT = 300;
+    private static final Handler ICON_UI_HANDLER = new Handler(Looper.getMainLooper());
+    private static final ExecutorService ICON_PREPARATION_QUEUE = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "ng-icon-prepare");
+        thread.setPriority(Thread.NORM_PRIORITY - 1);
+        return thread;
+    });
 
-    private static final Set<Integer> RENDER_24DP_ICONS = new HashSet<>(
-            Arrays.asList(org.telegram.messenger.R.drawable.group_edit_profile));
-
+    private static final Set<Integer> RENDER_24DP_ICONS = new HashSet<>(Arrays.asList(
+            org.telegram.messenger.R.drawable.group_edit_profile,
+            org.telegram.messenger.R.drawable.pagedown));
 
     private static final Set<Integer> NON_SKINNABLE_DRAWABLES =
             new HashSet<>(Arrays.asList(
@@ -65,11 +82,18 @@ public class IconResources extends Resources {
         final BaseIconReplace replacement;
         final int selection;
         final long generation;
+        final Configuration configuration;
+        final int densityDpi;
+        final float density;
 
-        ReplacementState(BaseIconReplace replacement, int selection, long generation) {
+        ReplacementState(BaseIconReplace replacement, int selection, long generation, Resources resources) {
             this.replacement = replacement;
             this.selection = selection;
             this.generation = generation;
+            configuration = new Configuration(resources.getConfiguration());
+            DisplayMetrics metrics = resources.getDisplayMetrics();
+            densityDpi = metrics.densityDpi;
+            density = metrics.density;
         }
     }
 
@@ -77,14 +101,23 @@ public class IconResources extends Resources {
     private final Object replacementLock = new Object();
     private volatile ReplacementState replacementState;
     private final Object folderWarmLock = new Object();
-    private volatile int warmedFolderSelection = Integer.MIN_VALUE;
-    private static volatile IconResources sInstalled;
+    private volatile ReplacementState warmedFolderState;
+    private ReplacementState queuedFolderState;
+    private static volatile WeakReference<IconResources> sInstalled = new WeakReference<>(null);
 
     private Bitmap backArrowBitmap;
     private boolean backArrowBitmapResolved;
     private final Object backArrowLock = new Object();
-
     private NavigationIcons navigationIcons;
+    private NavigationIcons callButtonIcons;
+    private static final int[][] CALL_BUTTON_IDS = {{
+            org.telegram.messenger.R.drawable.calls_unmute, org.telegram.messenger.R.drawable.calls_mute_mini,
+            org.telegram.messenger.R.drawable.calls_video, org.telegram.messenger.R.drawable.calls_camera_mini,
+            org.telegram.messenger.R.drawable.calls_speaker, org.telegram.messenger.R.drawable.calls_bluetooth,
+            org.telegram.messenger.R.drawable.msg_photo_switch2, org.telegram.messenger.R.drawable.msg_calls
+    }};
+    private boolean iconPreparationQueued;
+    private final ArrayList<Runnable> appliedCallbacks = new ArrayList<>();
 
     public static final class PreparedIcon {
         public final Bitmap bitmap;
@@ -125,10 +158,11 @@ public class IconResources extends Resources {
     }
 
     public static NavigationIcons activeNavigationIcons() {
-        IconResources self = sInstalled;
+        IconResources self = sInstalled.get();
         if (self == null) return null;
+        ReplacementState state = self.refreshConfiguration();
         synchronized (self.backArrowLock) {
-            return self.navigationIcons;
+            return self.replacementState == state && self.matchesConfiguration(state) ? self.navigationIcons : null;
         }
     }
 
@@ -136,18 +170,67 @@ public class IconResources extends Resources {
         NavigationIcons icons = activeNavigationIcons();
         return icons == null ? null : icons.getIcon(stockId);
     }
+
+    public static IconResources forCallButton(Context context) {
+        Resources res = context.getResources();
+        if (!(res instanceof IconResources)) {
+            Context app = context.getApplicationContext();
+            if (app != null) res = app.getResources();
+        }
+        return res instanceof IconResources ? (IconResources) res : null;
+    }
+
+    public NavigationIcons getCallButtonIcons() {
+        final ReplacementState state = refreshConfiguration();
+        if (state.selection == AppConfig.ICON_REPLACE_NONE) return null;
+        synchronized (backArrowLock) {
+            if (replacementState != state) return null;
+            if (callButtonIcons != null) return callButtonIcons;
+            if (navigationIcons != null) {
+                boolean complete = true;
+                for (int id : CALL_BUTTON_IDS[0]) {
+                    if (navigationIcons.getIcon(id) == null) { complete = false; break; }
+                }
+                if (complete) return callButtonIcons = navigationIcons;
+            }
+        }
+        NavigationIcons loaded = loadNavigationIcons(state, CALL_BUTTON_IDS);
+        synchronized (backArrowLock) {
+            if (replacementState != state) return null;
+            if (callButtonIcons == null) callButtonIcons = loaded;
+            return callButtonIcons;
+        }
+    }
+
     @SuppressWarnings("deprecation")
     public IconResources(Resources wrapped) {
+        this(wrapped, true);
+    }
+
+    @SuppressWarnings("deprecation")
+    public IconResources(Resources wrapped, boolean activate) {
         super(wrapped.getAssets(), wrapped.getDisplayMetrics(), wrapped.getConfiguration());
         this.wrapped = wrapped;
         applySelection(AppConfig.iconReplacement, 1L);
-        prepareBackArrowBitmap();
-        sInstalled = this;
+        if (activate) activate();
+    }
+
+    public void activate() {
+        publishAsInstalled();
+        prepareAsync();
+    }
+
+    public final void publishAsInstalled() {
+        sInstalled = new WeakReference<>(this);
+    }
+
+    public final void prepareAsync() {
+        prepareIconsAsync();
         prewarmFolderIconsAsync();
     }
 
     public static Bitmap activeBackArrowBitmap() {
-        IconResources self = sInstalled;
+        IconResources self = sInstalled.get();
         return self == null ? null : self.preparedBackArrowBitmap();
     }
 
@@ -165,43 +248,121 @@ public class IconResources extends Resources {
     }
 
     private Bitmap preparedBackArrowBitmap() {
+        ReplacementState state = refreshConfiguration();
         synchronized (backArrowLock) {
-            return backArrowBitmapResolved ? backArrowBitmap : null;
+            return replacementState == state && matchesConfiguration(state) && backArrowBitmapResolved ? backArrowBitmap : null;
         }
     }
 
-    private Bitmap prepareBackArrowBitmap() {
-        while (true) {
-            final ReplacementState state = replacementState;
-            synchronized (backArrowLock) {
-                if (replacementState != state) {
-                    continue;
-                }
-                if (backArrowBitmapResolved) {
-                    return backArrowBitmap;
-                }
-            }
+    private boolean matchesConfiguration(ReplacementState state) {
+        DisplayMetrics metrics = wrapped.getDisplayMetrics();
+        return state.densityDpi == metrics.densityDpi && state.density == metrics.density
+                && state.configuration.equals(wrapped.getConfiguration());
+    }
 
-            final NavigationIcons loaded = loadNavigationIcons(state);
-            synchronized (backArrowLock) {
-                if (replacementState != state) {
-                    recycleUnpublishedIcons(loaded);
-                    continue;
+    private ReplacementState refreshConfiguration() {
+        ReplacementState state = replacementState;
+        if (!matchesConfiguration(state)) {
+            synchronized (replacementLock) {
+                state = replacementState;
+                if (!matchesConfiguration(state)) {
+                    publishReplacementState(new ReplacementState(state.replacement,
+                            state.selection, state.generation + 1L, wrapped));
+                    clearCache();
                 }
-                if (!backArrowBitmapResolved) {
+                state = replacementState;
+            }
+            prepareIconsAsync();
+            prewarmFolderIconsAsync();
+        }
+        return state;
+    }
+
+    private void prepareIconsAsync() {
+        synchronized (backArrowLock) {
+            if (iconPreparationQueued || backArrowBitmapResolved) return;
+            iconPreparationQueued = true;
+        }
+        WeakReference<IconResources> reference = new WeakReference<>(this);
+        try {
+            ICON_PREPARATION_QUEUE.execute(() -> {
+                IconResources resources = reference.get();
+                if (resources != null) resources.prepareIconsInBackground();
+            });
+        } catch (Throwable ignored) {
+            synchronized (backArrowLock) {
+                iconPreparationQueued = false;
+            }
+        }
+    }
+
+    private void prepareIconsInBackground() {
+        ReplacementState state = null;
+        NavigationIcons loaded = null;
+        boolean published = false;
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) return;
+            state = refreshConfiguration();
+            loaded = loadNavigationIcons(state);
+            synchronized (backArrowLock) {
+                if (loaded != null && replacementState == state && matchesConfiguration(state)) {
                     navigationIcons = loaded;
                     backArrowBitmap = loaded.back;
                     backArrowBitmapResolved = true;
-                return backArrowBitmap;
+                    published = true;
+                }
             }
-                recycleUnpublishedIcons(loaded);
-                return backArrowBitmap;
+            if (published) postIconsReady(state);
+        } catch (Throwable ignored) {
+        } finally {
+            if (loaded != null && !published) recycleUnpublishedIcons(loaded);
+            final boolean superseded;
+            synchronized (backArrowLock) {
+                iconPreparationQueued = false;
+                superseded = state != null
+                        && (replacementState != state || !matchesConfiguration(state));
             }
+            if (superseded) {
+                refreshConfiguration();
+                prepareIconsAsync();
+            }
+        }
+    }
+
+    private void postIconsReady(ReplacementState state) {
+        ICON_UI_HANDLER.post(() -> {
+            final ArrayList<Runnable> callbacks;
+            synchronized (backArrowLock) {
+                if (replacementState != state || !matchesConfiguration(state) || !backArrowBitmapResolved) {
+                    return;
+                }
+                callbacks = new ArrayList<>(appliedCallbacks);
+                appliedCallbacks.clear();
+            }
+            for (Runnable callback : callbacks) {
+                if (isReplacementGenerationCurrent(state.generation)) callback.run();
+            }
+            if (sInstalled.get() == this && replacementState == state && matchesConfiguration(state)) {
+                List<View> roots = AndroidUtilities.allGlobalViews();
+                if (roots != null) {
+                    for (View root : roots) invalidateIconViews(root);
+                } else if (org.telegram.ui.LaunchActivity.instance != null) {
+                    invalidateIconViews(org.telegram.ui.LaunchActivity.instance.getWindow().peekDecorView());
+                }
+            }
+        });
+    }
+
+    private static void invalidateIconViews(View view) {
+        if (view == null) return;
+        view.invalidate();
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) invalidateIconViews(group.getChildAt(i));
         }
     }
 
     private NavigationIcons loadNavigationIcons(ReplacementState state) {
-        SparseArray<PreparedIcon> icons = new SparseArray<>();
         int[] ids = {
                 org.telegram.messenger.R.drawable.ic_ab_back,
                 org.telegram.messenger.R.drawable.ic_close_white,
@@ -224,13 +385,18 @@ public class IconResources extends Resources {
                 org.telegram.messenger.R.drawable.ng_record_delete_body,
                 org.telegram.messenger.R.drawable.ng_record_delete_lid
         };
-        int[][] groups = {ids, AnimatedIconCatalog.drawableIds(), AnimatedCallIcons.drawableIds()};
+        return loadNavigationIcons(state, new int[][] {ids, AnimatedIconCatalog.drawableIds(), AnimatedCallIcons.drawableIds()});
+    }
+
+    private NavigationIcons loadNavigationIcons(ReplacementState state, int[][] groups) {
+        SparseArray<PreparedIcon> icons = new SparseArray<>();
         Set<Integer> visited = new HashSet<>();
         Bitmap pending = null;
         boolean complete = false;
         try {
             for (int[] group : groups) {
                 for (int id : group) {
+                    if (replacementState != state || !matchesConfiguration(state)) return null;
                     if (!visited.add(id)) continue;
                     pending = loadAnimatedIconBitmap(state, id);
                     if (pending != null) {
@@ -239,7 +405,7 @@ public class IconResources extends Resources {
                     }
                 }
             }
-            NavigationIcons result = new NavigationIcons(state, wrapped.getDisplayMetrics().densityDpi, icons);
+            NavigationIcons result = new NavigationIcons(state, state.densityDpi, icons);
             complete = true;
             return result;
         } finally {
@@ -268,12 +434,12 @@ public class IconResources extends Resources {
             if (wrappedId == stockId) {
                 return null;
             }
-            Drawable d = wrapped.getDrawable(wrappedId);
+            Drawable d = wrapped.getDrawableForDensity(wrappedId, state.densityDpi);
             if (d == null) {
                 return null;
             }
             d = d.mutate();
-            int size = Math.max(1, Math.min(256, (int) Math.ceil(24f * wrapped.getDisplayMetrics().density)));
+            int size = Math.max(1, Math.min(256, (int) Math.ceil(24f * state.density)));
             int w = d.getIntrinsicWidth(), h = d.getIntrinsicHeight();
             if (w <= 0 || h <= 0) {
                 w = h = size;
@@ -298,48 +464,49 @@ public class IconResources extends Resources {
     }
 
     public long reloadReplacements(final Runnable onApplied) {
-        final long generation;
+        final ReplacementState applied;
         synchronized (replacementLock) {
             final int selection = AppConfig.iconReplacement;
             ReplacementState state = replacementState;
             if (state == null || state.selection != selection) {
-                generation = state == null ? 1L : state.generation + 1L;
-                applySelection(selection, generation);
+                applySelection(selection, state == null ? 1L : state.generation + 1L);
                 clearCache();
-            } else {
-                generation = state.generation;
+            } else if (!matchesConfiguration(state)) {
+                publishReplacementState(new ReplacementState(state.replacement,
+                        selection, state.generation + 1L, wrapped));
+                clearCache();
+            }
+            applied = replacementState;
+        }
+        if (onApplied != null) {
+            synchronized (backArrowLock) {
+                if (replacementState == applied) {
+                    appliedCallbacks.add(onApplied);
+                }
             }
         }
-        prepareBackArrowBitmap();
-        prewarmFolderIconsAsync();
-        sInstalled = this;
-        if (onApplied != null) {
-            AndroidUtilities.runOnUIThread(() -> {
-                if (isReplacementGenerationCurrent(generation)) {
-                    onApplied.run();
-                }
-            });
-        }
-        return generation;
+        activate();
+        postIconsReady(applied);
+        return applied.generation;
     }
 
     public boolean isReplacementGenerationCurrent(long generation) {
-        ReplacementState state = replacementState;
+        ReplacementState state = refreshConfiguration();
         return state != null
                 && state.generation == generation
                 && state.selection == AppConfig.iconReplacement;
     }
 
     public boolean hasReplacement(int id) {
-        return !NON_SKINNABLE_DRAWABLES.contains(id) && replacementState.replacement.wrap(id) != id;
+        return !NON_SKINNABLE_DRAWABLES.contains(id) && refreshConfiguration().replacement.wrap(id) != id;
     }
 
     public long getReplacementGeneration() {
-        return replacementState.generation;
+        return refreshConfiguration().generation;
     }
 
     public int getAppliedSelection() {
-        return replacementState.selection;
+        return refreshConfiguration().selection;
     }
 
     public static Drawable preserveTintPolicy(Drawable source, Resources resources, Bitmap bitmap) {
@@ -374,7 +541,6 @@ public class IconResources extends Resources {
     }
 
     private void applySelection(int selection, long generation) {
-        warmedFolderSelection = Integer.MIN_VALUE;
         final BaseIconReplace replacement;
         switch (selection) {
             case AppConfig.ICON_REPLACE_SOLAR:
@@ -390,39 +556,60 @@ public class IconResources extends Resources {
                 replacement = new NoIconReplace();
                 break;
         }
+        publishReplacementState(new ReplacementState(replacement, selection, generation, wrapped));
+    }
+
+    private void publishReplacementState(ReplacementState state) {
         synchronized (backArrowLock) {
+            warmedFolderState = null;
             backArrowBitmap = null;
             backArrowBitmapResolved = false;
             navigationIcons = null;
-            replacementState = new ReplacementState(replacement, selection, generation);
+            callButtonIcons = null;
+            appliedCallbacks.clear();
+            replacementState = state;
         }
     }
 
     public void prewarmFolderIconsAsync() {
         final ReplacementState state = replacementState;
-        if (warmedFolderSelection == state.selection) {
-            return;
+        synchronized (backArrowLock) {
+            if (warmedFolderState == state || queuedFolderState == state) return;
+            queuedFolderState = state;
         }
+        WeakReference<IconResources> reference = new WeakReference<>(this);
         try {
             Utilities.globalQueue.postRunnable(() -> {
-                if (replacementState == state) {
-                    prewarmFolderIconsBlocking();
+                IconResources resources = reference.get();
+                if (resources == null) return;
+                try {
+                    resources.prewarmFolderIcons(state);
+                } finally {
+                    synchronized (resources.backArrowLock) {
+                        if (resources.queuedFolderState == state) resources.queuedFolderState = null;
+                    }
                 }
             });
         } catch (Throwable ignored) {
+            synchronized (backArrowLock) {
+                if (queuedFolderState == state) queuedFolderState = null;
+            }
         }
     }
 
     public void prewarmFolderIconsBlocking() {
-        final ReplacementState state = replacementState;
-        final int selection = state.selection;
-        if (warmedFolderSelection == selection) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            prewarmFolderIconsAsync();
             return;
         }
+        prewarmFolderIcons(refreshConfiguration());
+    }
+
+    private void prewarmFolderIcons(ReplacementState state) {
+        if (Looper.myLooper() == Looper.getMainLooper()
+                || replacementState != state || !matchesConfiguration(state) || warmedFolderState == state) return;
         synchronized (folderWarmLock) {
-            if (warmedFolderSelection == selection) {
-                return;
-            }
+            if (replacementState != state || !matchesConfiguration(state) || warmedFolderState == state) return;
             boolean complete = true;
             for (Integer drawableId : new HashSet<>(
                     app.nimarkogram.messenger.preferences.folders.helpers
@@ -430,14 +617,15 @@ public class IconResources extends Resources {
                 if (drawableId == null) {
                     continue;
                 }
+                if (replacementState != state || !matchesConfiguration(state)) return;
                 try {
                     getDrawable(drawableId);
                 } catch (Throwable ignored) {
                     complete = false;
                 }
             }
-            if (complete && replacementState == state) {
-                warmedFolderSelection = selection;
+            if (complete && replacementState == state && matchesConfiguration(state)) {
+                warmedFolderState = state;
             }
         }
     }
@@ -448,7 +636,6 @@ public class IconResources extends Resources {
         final int density;
         final Theme theme;
         final long generation;
-
         final Configuration configuration;
         final int displayDensity;
 
@@ -535,9 +722,55 @@ public class IconResources extends Resources {
         return theme != null ? wrapped.getDrawable(id, theme) : wrapped.getDrawable(id);
     }
 
+    private static final int RIFF_TAG = 0x52494646, WEBP_TAG = 0x57454250, VP8L_TAG = 0x5650384c;
+
+    private Size simpleWebpIntrinsicSize(int id, int targetDensity) {
+        if (wrapped.getClass() != Resources.class || targetDensity <= 0) return null;
+        TypedValue value = new TypedValue();
+        try {
+            wrapped.getValue(id, value, true);
+            if (!isWebpAsset(value)) return null;
+            try (DataInputStream input = new DataInputStream(wrapped.openRawResource(id, value))) {
+                if (!isWebpAsset(value)) return null;
+                byte[] bytes = new byte[25];
+                input.readFully(bytes);
+                ByteBuffer header = ByteBuffer.wrap(bytes);
+                if (header.getInt(0) != RIFF_TAG || header.getInt(8) != WEBP_TAG
+                        || header.getInt(12) != VP8L_TAG || bytes[20] != 0x2f) return null;
+                header.order(ByteOrder.LITTLE_ENDIAN);
+                long payload = header.getInt(16) & 0xffffffffL;
+                long padded = (payload + 1) & ~1L;
+                if (payload <= 5 || (header.getInt(4) & 0xffffffffL) != 12L + padded
+                        || input.available() != padded - 5) return null;
+                int dimensions = header.getInt(21);
+                if ((dimensions >>> 29) != 0) return null;
+                int width = 1 + (dimensions & 0x3fff);
+                int height = 1 + ((dimensions >>> 14) & 0x3fff);
+                if (value.density != TypedValue.DENSITY_NONE) {
+                    int src = value.density == TypedValue.DENSITY_DEFAULT ? DisplayMetrics.DENSITY_DEFAULT : value.density;
+                    int scaledWidth = (int) (((long) width * targetDensity + src / 2) / src);
+                    int scaledHeight = (int) (((long) height * targetDensity + src / 2) / src);
+                    float scale = (float) targetDensity / src;
+                    if ((int) (width * scale + 0.5f) != scaledWidth || (int) (height * scale + 0.5f) != scaledHeight) return null;
+                    width = scaledWidth;
+                    height = scaledHeight;
+                }
+                return width > 0 && height > 0 ? new Size(width, height) : null;
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isWebpAsset(TypedValue value) {
+        if (value.type != TypedValue.TYPE_STRING || value.string == null) return false;
+        String path = value.string.toString();
+        return path.startsWith("res/") && path.endsWith(".webp") && !path.endsWith(".9.webp");
+    }
+
     private Drawable getSkinnedDrawable(int id, int density, Theme theme) {
         while (true) {
-            final ReplacementState state = replacementState;
+            final ReplacementState state = refreshConfiguration();
             final CacheKey key = new CacheKey(id, density, theme, state.generation,
                     wrapped.getConfiguration(), wrapped.getDisplayMetrics().densityDpi);
             final Drawable drawable = cachedGetOrLoad(
@@ -569,15 +802,20 @@ public class IconResources extends Resources {
         final int defaultSize = (int) Math.ceil(24f * metrics.density);
         int w = defaultSize;
         int h = w;
-        try {
-            Drawable stock = loadRaw(stockId, density, theme);
-            if (stock != null && stock.getIntrinsicWidth() > 0 && stock.getIntrinsicHeight() > 0) {
-                w = stock.getIntrinsicWidth();
-                h = stock.getIntrinsicHeight();
+        if (!RENDER_24DP_ICONS.contains(stockId)) {
+            Size size = density == 0 ? simpleWebpIntrinsicSize(stockId, displayDensity) : null;
+            if (size != null) {
+                w = size.getWidth();
+                h = size.getHeight();
+            } else {
+                try {
+                    Drawable stock = loadRaw(stockId, density, theme);
+                    if (stock != null && stock.getIntrinsicWidth() > 0 && stock.getIntrinsicHeight() > 0) {
+                        w = stock.getIntrinsicWidth();
+                        h = stock.getIntrinsicHeight();
+                    }
+                } catch (Throwable ignore) {   }
             }
-        } catch (Throwable ignore) {  }
-        if (RENDER_24DP_ICONS.contains(stockId)) {
-            w = h = defaultSize;
         }
 
         if (w <= 0 || h <= 0) return twin;
@@ -678,8 +916,6 @@ public class IconResources extends Resources {
         NoTintBitmapDrawable(Resources res, Bitmap bmp, int width, int height) {
             super(res, bmp, width, height);
         }
-
-
         @Override public void setColorFilter(ColorFilter colorFilter) {
             super.setColorFilter(null);
         }
@@ -703,6 +939,7 @@ public class IconResources extends Resources {
     public DisplayMetrics getDisplayMetrics() {
         return wrapped == null ? super.getDisplayMetrics() : wrapped.getDisplayMetrics();
     }
+
     @SuppressWarnings("deprecation")
     @Override
     public Drawable getDrawable(int id) throws NotFoundException {

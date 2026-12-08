@@ -44,6 +44,7 @@ import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import app.nimarkogram.messenger.utils.ui.MonetHelper;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.LocaleController;
@@ -81,6 +82,7 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
     private LinearLayout premiumLayout;
 
     private long chosen;
+    private boolean keepChosenOnTagUpdate;
     private final ArrayList<Item> oldItems = new ArrayList<>();
     private final ArrayList<Item> items = new ArrayList<>();
     private boolean shownPremiumLayout;
@@ -137,6 +139,7 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
 
     public void setChosen(ReactionsLayoutInBubble.VisibleReaction visibleReaction, boolean notify) {
         if (visibleReaction == null) {
+            keepChosenOnTagUpdate = false;
             chosen = 0;
             if (notify) {
                 setFilter(null);
@@ -147,14 +150,20 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
         for (int i = 0; i < items.size(); i++) {
             SearchTagsList.Item item = items.get(i);
             if (visibleReaction.hash == item.reaction.hash) {
+                keepChosenOnTagUpdate = false;
                 chosen = item.hash();
                 if (notify) {
                     setFilter(item.reaction);
                 }
                 adapter.notifyDataSetChanged();
                 listView.scrollToPosition(i);
-                break;
+                return;
             }
+        }
+        if (!notify) {
+            keepChosenOnTagUpdate = true;
+            chosen = visibleReaction.hash;
+            adapter.notifyDataSetChanged();
         }
     }
 
@@ -282,6 +291,7 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
             if (!setFilter(chosen == hash ? null : items.get(position).reaction)) {
                 return;
             }
+            keepChosenOnTagUpdate = false;
             for (int i = 0; i < listView.getChildCount(); i++) {
                 View child = listView.getChildAt(i);
                 if (child == view) {
@@ -559,6 +569,7 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
     }
 
     public void clear() {
+        keepChosenOnTagUpdate = false;
         listView.forAllChild(view2 -> {
             if (view2 instanceof TagButton) {
                 ((TagButton) view2).setChosen(false, true);
@@ -626,7 +637,8 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
             }
         }
 
-        if (!hasChosen && chosen != 0) {
+        if (hasChosen) keepChosenOnTagUpdate = false;
+        if (!hasChosen && chosen != 0 && !keepChosenOnTagUpdate) {
             chosen = 0;
             setFilter(null);
         }
@@ -787,7 +799,23 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
         }
     }
 
-    private class TagButton extends View {
+    private int tagTextColor(boolean selected) {
+        final boolean monet = MonetHelper.isActiveMonetTheme();
+        final int key = selected ? Theme.key_chat_inReactionButtonTextSelected
+                : monet ? Theme.key_chat_searchPanelText : Theme.key_actionBarActionModeReactionText;
+        final int color = Theme.getColor(key, resourcesProvider);
+        if (!monet) return color;
+        int background = Theme.getColor(Theme.key_chat_topPanelBackground, resourcesProvider);
+        if (blurredColorProvider != null) {
+            background = Theme.blendOver(background, blurredColorProvider.getBackgroundColor());
+        }
+        if (selected) {
+            background = Theme.blendOver(background, Theme.getColor(Theme.key_chat_inReactionButtonBackground, resourcesProvider));
+        }
+        return MonetHelper.ensureReadableWidgetForeground(color, background);
+    }
+
+    private class TagButton extends View implements Theme.Colorable {
         public ReactionsLayoutInBubble.ReactionButton reactionButton;
         private boolean attached;
         private ViewTreeObserver presentationObserver;
@@ -863,7 +891,7 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
                 reactionButton = new ReactionsLayoutInBubble.ReactionButton(null, currentAccount, this, reactionCount, false, true, resourcesProvider) {
                     @Override
                     protected void updateColors(float progress) {
-                        lastDrawnTextColor = ColorUtils.blendARGB(fromTextColor, chosen ? Theme.getColor(Theme.key_chat_inReactionButtonTextSelected, resourcesProvider) : Theme.getColor(Theme.key_actionBarActionModeReactionText, resourcesProvider), progress);
+                        lastDrawnTextColor = ColorUtils.blendARGB(fromTextColor, tagTextColor(chosen), progress);
                         lastDrawnBackgroundColor = ColorUtils.blendARGB(fromBackgroundColor, chosen ? Theme.getColor(Theme.key_chat_inReactionButtonBackground, resourcesProvider) : 0, progress);
                         lastDrawnTextColor = Theme.blendOver(lastDrawnBackgroundColor, lastDrawnTextColor);
                         lastDrawnTagDotColor = ColorUtils.blendARGB(fromTagDotColor, chosen ? 0x5affffff : Theme.getColor(Theme.key_actionBarActionModeReactionDot, resourcesProvider), progress);
@@ -963,6 +991,24 @@ public class SearchTagsList extends FrameLayout implements NotificationCenter.No
         private final Path clipPath = new Path();
         private final RectF clipPathRect = new RectF();
         private final RectF clipPathTmpRect = new RectF();
+
+        @Override
+        public void updateColors() {
+            if (blurredDrawable != null) blurredDrawable.updateColors();
+            invalidate();
+        }
+
+        @Override
+        public void addColorKeys(HashSet<Integer> colors) {
+            colors.add(Theme.key_chat_searchPanelText);
+            colors.add(Theme.key_actionBarActionModeReactionText);
+            colors.add(Theme.key_chat_inReactionButtonTextSelected);
+            colors.add(Theme.key_chat_inReactionButtonBackground);
+            colors.add(Theme.key_actionBarActionModeReactionDot);
+            colors.add(Theme.key_chat_topPanelBackground);
+            colors.add(Theme.key_chat_topPanelTitle);
+            colors.add(Theme.key_chat_topPanelMessage);
+        }
 
         @Override
         protected void onDraw(@NonNull Canvas canvas) {
