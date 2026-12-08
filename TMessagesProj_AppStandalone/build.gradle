@@ -166,15 +166,6 @@ android {
 
     defaultConfig.versionCode = Integer.parseInt(APP_VERSION_CODE)
 
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            outputFileName = "app.apk"
-            output.versionCodeOverride = project.hasProperty('APP_VERSION_CODE_OVERRIDE')
-                    ? Integer.parseInt(APP_VERSION_CODE_OVERRIDE)
-                    : defaultConfig.versionCode * 10 + variant.productFlavors.get(0).abiVersionCode
-        }
-    }
-
     variantFilter { variant ->
         def names = variant.flavors*.name
         if (variant.buildType.name != "release" && !names.contains("afat")) {
@@ -222,6 +213,13 @@ if (nimarkoFirebaseEnabled) {
 
 androidComponents {
     onVariants(selector().withBuildType('standalone')) { variant ->
+        // AGP 9 removed the legacy applicationVariants API. Configure the
+        // output version code through the supported Android Components API.
+        variant.outputs.each { output ->
+            output.versionCode.set(project.hasProperty('APP_VERSION_CODE_OVERRIDE')
+                    ? Integer.parseInt(APP_VERSION_CODE_OVERRIDE)
+                    : defaultConfig.versionCode * 10 + 1)
+        }
         def variantName = variant.name.capitalize()
         if (!nimarkoCompactStandalone) {
             tasks.withType(com.google.firebase.crashlytics.buildtools.gradle.tasks.InjectMappingFileIdTask).configureEach {
