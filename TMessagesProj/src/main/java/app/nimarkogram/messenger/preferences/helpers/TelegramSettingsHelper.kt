@@ -286,7 +286,7 @@ class TelegramSettingsHelper(
                 1393,
                 0xFF4F85F6.toInt(),
                 0xFF3568E8.toInt(),
-                R.drawable.ng_settings_archive_solar,
+                R.drawable.ng_settings_saved_solar,
                 getString(R.string.SavedMessages)
             )
         )
