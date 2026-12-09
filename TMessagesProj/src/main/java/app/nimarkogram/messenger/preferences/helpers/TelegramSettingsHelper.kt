@@ -274,7 +274,7 @@ class TelegramSettingsHelper(
                 1395,
                 0xFFF45255.toInt(),
                 0xFFDF3955.toInt(),
-                R.drawable.cg_settings_archive_solar,
+                R.drawable.ng_settings_archive_solar,
                 getString(R.string.ArchivedChats)
             )
             archiveItem.`object` = "archive"
@@ -286,7 +286,7 @@ class TelegramSettingsHelper(
                 1393,
                 0xFF4F85F6.toInt(),
                 0xFF3568E8.toInt(),
-                R.drawable.cg_settings_saved_solar,
+                R.drawable.ng_settings_archive_solar,
                 getString(R.string.SavedMessages)
             )
         )
