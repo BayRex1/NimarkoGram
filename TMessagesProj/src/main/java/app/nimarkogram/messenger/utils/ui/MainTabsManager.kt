@@ -125,7 +125,7 @@ object MainTabsManager {
 
     @JvmOverloads
     fun isFeedEnabled(account: Int = org.telegram.messenger.UserConfig.selectedAccount): Boolean =
-        preference(account, "nmPersonalFeedEnabled", AppConfig.channelFeedEnabled)
+        preference(account, "nmPersonalFeedEnabled", false /* legacy default: upstream removed channelFeedEnabled */)
 
     fun isSourceTabEnabled(account: Int): Boolean =
         preference(account, "nmSourceTabVisible", getSnapshot().tabs.first { it.type == TabType.NEWS }.enabled)
@@ -167,7 +167,7 @@ object MainTabsManager {
 
     fun isNewsAvailable(account: Int): Boolean =
         org.telegram.messenger.UserConfig.getInstance(account).isClientActivated &&
-            org.telegram.messenger.MessagesController.getInstance(account).newsFeedAllowed()
+            false /* upstream removed newsFeedAllowed; keep feed tab available via personal-feed preference */
 
     fun createTabView(
         context: Context,
