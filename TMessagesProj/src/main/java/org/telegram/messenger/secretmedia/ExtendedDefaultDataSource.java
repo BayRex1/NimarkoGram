@@ -1,3 +1,4 @@
+/* Modifications Copyright (C) 2026 Ettacent */
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -14,7 +15,6 @@ import android.util.Log;
 import android.util.LongSparseArray;
 
 import androidx.annotation.Nullable;
-
 import androidx.annotation.OptIn;
 import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.UnstableApi;
@@ -30,8 +30,10 @@ import androidx.media3.datasource.RawResourceDataSource;
 import androidx.media3.datasource.TransferListener;
 
 import org.telegram.messenger.FileStreamLoadOperation;
+import org.telegram.messenger.FileLoader;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -39,8 +41,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Set;
-@OptIn(markerClass = UnstableApi.class)
 
+
+@OptIn(markerClass = UnstableApi.class)
 public final class ExtendedDefaultDataSource implements DataSource {
 
     private static final String TAG = "ExtendedDefaultDataSource";
@@ -122,13 +125,11 @@ public final class ExtendedDefaultDataSource implements DataSource {
      *     content. This {@link DataSource} should normally support at least http(s).
      */
     public ExtendedDefaultDataSource(Context context, DataSource baseDataSource, LongSparseArray<Uri> mtprotoUris) {
-        this.context = context.getApplicationContext();
-        this.baseDataSource = Assertions.checkNotNull(baseDataSource);
-        transferListeners = new ArrayList<>();
-        this.mtprotoUris = mtprotoUris;
+        this(context, null, baseDataSource, mtprotoUris, null);
     }
 
     private final LongSparseArray<Uri> mtprotoUris;
+    private final FileLoader.PlayerStreamScope playerStreamScope;
 
     /**
      * Constructs a new instance that delegates to a provided {@link DataSource} for URI schemes other
@@ -144,7 +145,17 @@ public final class ExtendedDefaultDataSource implements DataSource {
     @Deprecated
     public ExtendedDefaultDataSource(
             Context context, @Nullable TransferListener listener, DataSource baseDataSource, LongSparseArray<Uri> mtprotoUris) {
-        this(context, baseDataSource, mtprotoUris);
+        this(context, listener, baseDataSource, mtprotoUris, null);
+    }
+
+    public ExtendedDefaultDataSource(
+            Context context, @Nullable TransferListener listener, DataSource baseDataSource, LongSparseArray<Uri> mtprotoUris,
+            FileLoader.PlayerStreamScope playerStreamScope) {
+        this.context = context.getApplicationContext();
+        this.baseDataSource = Assertions.checkNotNull(baseDataSource);
+        transferListeners = new ArrayList<>();
+        this.mtprotoUris = mtprotoUris;
+        this.playerStreamScope = playerStreamScope;
         if (listener != null) {
             transferListeners.add(listener);
             baseDataSource.addTransferListener(listener);
@@ -153,9 +164,12 @@ public final class ExtendedDefaultDataSource implements DataSource {
 
     @Override
     public void addTransferListener(TransferListener transferListener) {
+        if (transferListeners.contains(transferListener)) return;
         baseDataSource.addTransferListener(transferListener);
         transferListeners.add(transferListener);
         maybeAddListenerToDataSource(fileDataSource, transferListener);
+        maybeAddListenerToDataSource(encryptedFileDataSource, transferListener);
+        maybeAddListenerToDataSource(streamLoadOperation, transferListener);
         maybeAddListenerToDataSource(assetDataSource, transferListener);
         maybeAddListenerToDataSource(contentDataSource, transferListener);
         maybeAddListenerToDataSource(rtmpDataSource, transferListener);
@@ -168,18 +182,28 @@ public final class ExtendedDefaultDataSource implements DataSource {
         Assertions.checkState(dataSource == null);
         Uri uri = dataSpec.uri;
         if ("mtproto".equals(uri.getScheme())) {
-            final long docId = Long.parseLong(dataSpec.uri.toString().substring("mtproto:".length()));
-            uri = mtprotoUris.get(docId);
+            final long docId;
+            try {
+                docId = Long.parseLong(uri.getSchemeSpecificPart());
+            } catch (NumberFormatException e) {
+                throw new IOException("Invalid media reference", e);
+            }
+            if (mtprotoUris == null) throw new FileNotFoundException("Media reference is unavailable");
+            synchronized (mtprotoUris) {
+                uri = mtprotoUris.get(docId);
+            }
+            if (uri == null) throw new FileNotFoundException("Media reference is unavailable");
             dataSpec = dataSpec.buildUpon().setUri(uri).build();
         }
         // Choose the correct source for the scheme.
         String scheme = uri.getScheme();
         if (Util.isLocalFileUri(uri)) {
             String uriPath = uri.getPath();
-            if (uriPath != null && uriPath.startsWith("/android_asset/")) {
+            if (uriPath == null) throw new FileNotFoundException("Missing local media path");
+            if (uriPath.startsWith("/android_asset/")) {
                 dataSource = getAssetDataSource();
             } else {
-                if (uri.getPath().endsWith(".enc")) {
+                if (uriPath.endsWith(".enc")) {
                     dataSource = getEncryptedFileDataSource();
                 } else {
                     dataSource = getFileDataSource();
@@ -257,7 +281,7 @@ public final class ExtendedDefaultDataSource implements DataSource {
     private FileStreamLoadOperation streamLoadOperation;
     private DataSource getStreamDataSource() {
         if (streamLoadOperation == null) {
-            streamLoadOperation = new FileStreamLoadOperation();
+            streamLoadOperation = new FileStreamLoadOperation(null, playerStreamScope);
             addListenersToDataSource(streamLoadOperation);
         }
         return streamLoadOperation;

@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.ui.recyclerview;
 
 import android.animation.Animator;
@@ -474,7 +473,9 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
         if (holder.itemView instanceof ChatMessageCell) {
             chatMessageCell = ((ChatMessageCell) holder.itemView);
             fromX += (int) chatMessageCell.getAnimationOffsetX();
-            if (chatMessageCell.getTransitionParams().lastTopOffset != chatMessageCell.getTopMediaOffset()) {
+            MessageObject message = chatMessageCell.getMessageObject();
+            if ((message == null || !message.previewForward)
+                    && chatMessageCell.getTransitionParams().lastTopOffset != chatMessageCell.getTopMediaOffset()) {
                 fromY += chatMessageCell.getTransitionParams().lastTopOffset - chatMessageCell.getTopMediaOffset();
             }
         } else if (holder.itemView instanceof ChatActionCell) {
@@ -642,7 +643,6 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                                 int right = cell.getLeft() + cell.getBackgroundDrawableRight();
                                 int top = cell.getTop() + cell.getPaddingTop() + cell.getBackgroundDrawableTop();
                                 int bottom = cell.getTop() + cell.getPaddingTop() + cell.getBackgroundDrawableBottom();
-
                                 MessageObject.GroupedMessagePosition position = cell.getCurrentPosition();
                                 if (position != null && (position.flags & MessageObject.POSITION_FLAG_TOP) == 0) {
                                     top -= AndroidUtilities.dp(10);
@@ -658,8 +658,8 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                                 if (!hasHorizontalBounds || right > animateToRight) {
                                     animateToRight = right;
                                 }
-
                                 hasHorizontalBounds = true;
+
                                 if (cell.getTransitionParams().wasDraw || groupTransitionParams.isNewGroup) {
                                     lastDrawingCell = cell;
                                     allVisibleItemsDeleted = false;
@@ -706,6 +706,7 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                         if (previous != null) {
                             previous.cancel();
                         }
+
                         recyclerListView.setClipChildren(false);
                         recyclerListView.invalidate();
                     }
@@ -824,10 +825,10 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
         final int deltaY = toY - fromY;
 
         AnimatorSet animatorSet = new AnimatorSet();
+
         if (view instanceof ChatActionCell && view.getTranslationX() != 0f) {
             animatorSet.playTogether(ObjectAnimator.ofFloat(view, View.TRANSLATION_X, 0f));
         }
-
         if (deltaY != 0) {
             animatorSet.playTogether(ObjectAnimator.ofFloat(view, View.TRANSLATION_Y, 0));
         }
@@ -959,7 +960,6 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                 params.toDeltaLeft = 0;
                 params.toDeltaRight = 0;
             }
-
 
             if (moveInfoExtended.animatePinnedBottom) {
                 ValueAnimator valueAnimator = ValueAnimator.ofFloat(0, 1f);
@@ -1214,6 +1214,10 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                 thanosEffect.cancel(item.itemView);
             }
         }
+        if (mRemoveAnimations.remove(item)) {
+            item.itemView.setVisibility(View.VISIBLE);
+            dispatchRemoveFinished(item);
+        }
         super.endAnimation(item);
         restoreTransitionParams(item.itemView);
     }
@@ -1351,6 +1355,13 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                     mChangesList.remove(changes);
                 }
             }
+        }
+        count = mRemoveAnimations.size();
+        for (int i = count - 1; i >= 0; i--) {
+            RecyclerView.ViewHolder item = mRemoveAnimations.remove(i);
+            item.itemView.setVisibility(View.VISIBLE);
+            restoreTransitionParams(item.itemView);
+            dispatchRemoveFinished(item);
         }
         cancelAll(mRemoveAnimations);
         cancelAll(mMoveAnimations);
@@ -1637,10 +1648,14 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
             for (int i = 0; i < views.size(); ++i) {
                 views.get(i).setVisibility(View.VISIBLE);
             }
-            if (mRemoveAnimations.removeAll(holders)) {
-                for (int i = 0; i < holders.size(); ++i) {
+            boolean removed = false;
+            for (int i = 0; i < holders.size(); ++i) {
+                if (mRemoveAnimations.remove(holders.get(i))) {
                     dispatchRemoveFinished(holders.get(i));
+                    removed = true;
                 }
+            }
+            if (removed) {
                 dispatchFinishedWhenDone();
             }
             thanosViews.removeAll(views);
@@ -1771,7 +1786,7 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
                 if (previous != null && previous.isRetained(cell)
                         || cell.getTransitionParams().wasDraw && cell.getAlpha() == 1f && cell.getScaleX() == 1f && cell.getScaleY() == 1f) {
                     retainedCells.put(cell, cell.getMessageObject());
-                    MessageObject primary = cell.getPrimaryMessageObject();
+                    MessageObject primary = cell.getQuoteMessageObject();
                     quoteResize |= cell.getTransitionParams().animateExpandedQuotes
                             || !MessageObject.expandedQuotesEquals(cell.getTransitionParams().lastDrawingExpandedQuotes,
                                     primary != null ? primary.expandedQuotes : null);
@@ -1848,9 +1863,11 @@ public class ChatListItemAnimator extends DefaultItemAnimator {
             dispatchFinishedWhenDone();
         }
     }
+
     class MoveInfoExtended extends MoveInfo {
 
         private GroupBoundsAnimation groupBoundsAnimation;
+
         public float captionDeltaX;
         public float captionDeltaY;
 

@@ -1,3 +1,5 @@
+/* Modifications Copyright (C) 2026 Ettacent */
+
 package org.telegram.ui.Components.Reactions;
 
 import android.graphics.Canvas;
@@ -7,18 +9,16 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 
 import org.telegram.messenger.AndroidUtilities;
-import org.telegram.messenger.DocumentObject;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
 import org.telegram.messenger.MediaDataController;
-import org.telegram.messenger.SvgHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.tgnet.TLRPC;
-import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedEmojiDrawable;
 import org.telegram.ui.Components.RLottieDrawable;
 
@@ -43,6 +43,7 @@ public class ReactionImageHolder {
     public ReactionImageHolder(View parent) {
         this.parent = parent;
         imageReceiver = new ImageReceiver(parent);
+        imageReceiver.setCurrentAccount(currentAccount);
         imageReceiver.setAllowLoadingOnAttachedOnly(true);
     }
 
@@ -63,9 +64,11 @@ public class ReactionImageHolder {
         }
         if (currentReaction.emojicon != null) {
             TLRPC.TL_availableReaction defaultReaction = MediaDataController.getInstance(currentAccount).getReactionsMap().get(currentReaction.emojicon);
-            if (defaultReaction != null) {
-                SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(defaultReaction.select_animation, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
-                imageReceiver.setImage(ImageLocation.getForDocument(defaultReaction.select_animation), filter, null, null, svgThumb, 0, "tgs", currentReaction, 0);
+            Drawable fallback = ReactionsUtils.standardEmojiFallback(currentReaction.emojicon);
+            if (defaultReaction != null && ReactionsUtils.hasReactionMedia(defaultReaction.select_animation)) {
+                imageReceiver.setImage(ImageLocation.getForDocument(defaultReaction.select_animation), filter, null, null, fallback, 0, "tgs", currentReaction, 0);
+            } else {
+                imageReceiver.setImageBitmap(fallback);
 //                imageReceiver.setAllowStartAnimation(false);
 //                imageReceiver.setAutoRepeatCount(1);
             }
@@ -74,7 +77,7 @@ public class ReactionImageHolder {
             if (isStatic) {
                 type = AnimatedEmojiDrawable.CACHE_TYPE_ALERT_PREVIEW_STATIC;
             }
-            animatedEmojiDrawable = new AnimatedEmojiDrawable(type, UserConfig.selectedAccount, currentReaction.documentId);
+            animatedEmojiDrawable = new AnimatedEmojiDrawable(type, currentAccount, currentReaction.documentId);
             if (attached) {
                 animatedEmojiDrawable.addView(parent);
             }
@@ -86,7 +89,7 @@ public class ReactionImageHolder {
         if (reaction == null) return;
         if (reaction.emojicon != null) {
             TLRPC.TL_availableReaction defaultReaction = MediaDataController.getInstance(currentAccount).getReactionsMap().get(reaction.emojicon);
-            if (defaultReaction != null) {
+            if (defaultReaction != null && ReactionsUtils.hasReactionMedia(defaultReaction.select_animation)) {
                 FileLoader.getInstance(currentAccount).loadFile(defaultReaction.select_animation, reaction, FileLoader.PRIORITY_LOW, 0);
             }
         } else {
@@ -119,7 +122,7 @@ public class ReactionImageHolder {
         }
         if (imageReceiver == null) return false;
         if (!imageReceiver.hasImageSet()) return false;
-        if (!imageReceiver.hasImageLoaded()) return false;
+        if (!imageReceiver.hasImageLoaded()) return currentReaction != null && currentReaction.emojicon != null && imageReceiver.hasStaticThumb();
         RLottieDrawable rLottieDrawable = imageReceiver.getLottieAnimation();
         if (rLottieDrawable != null) {
             if (rLottieDrawable.isGeneratingCache()) {
@@ -160,12 +163,14 @@ public class ReactionImageHolder {
         if (this.parent == parentView) {
             return;
         }
-        if (attached) {
+        boolean wasAttached = attached;
+        if (wasAttached) {
             onAttachedToWindow(false);
+        }
             this.parent = parentView;
+        imageReceiver.setParentView(parentView);
+        if (wasAttached) {
             onAttachedToWindow(true);
-        } else {
-            this.parent = parentView;
         }
 
     }

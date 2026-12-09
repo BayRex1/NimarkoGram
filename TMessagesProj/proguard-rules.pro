@@ -1,4 +1,5 @@
 # Modifications Copyright (C) 2026 Ettacent
+
 -dontwarn javax.script.**
 -dontwarn org.mvel2.jsr223.**
 ## NimarkoGram: keep MVEL — reflectively constructed expressions
@@ -54,9 +55,15 @@
 -keep @androidx.annotation.Keep class * { *; }
 -keepclasseswithmembers class * { @androidx.annotation.Keep *; }
 
--keep class org.webrtc.* { *; }
--keep class org.webrtc.audio.* { *; }
--keep class org.webrtc.voiceengine.* { *; }
+-keepclassmembers class * extends android.graphics.Path {
+    <init>(...);
+}
+-keepclassmembers,allowobfuscation class * {
+    android.graphics.Path *;
+    android.graphics.Path[] *;
+}
+
+# org.webrtc and org.jni_zero: TMessagesProj_Modules/webrtc/consumer-rules.pro
 -keepclasseswithmembers,includedescriptorclasses class org.telegram.messenger.* {
     native <methods>;
 }
@@ -109,7 +116,13 @@
 # https://developers.google.com/ml-kit/known-issues#android_issues
 -keep class com.google.mlkit.nl.languageid.internal.LanguageIdentificationJni { *; }
 -keep class org.telegram.utils.twidget.WidgetSandboxNative { *; }
+-keepclasseswithmembers,includedescriptorclasses class org.telegram.utils.twidget.WidgetClientNative {
+    native <methods>;
+}
 -keep class org.telegram.utils.twidget.WidgetSandboxBackend { *; }
+-keep class org.telegram.utils.twidget.WidgetEngineBackend { *; }
+# The app zygote instantiates it by the name in the manifest (android:zygotePreloadName).
+-keep class org.telegram.utils.twidget.WidgetEnginePreload { *; }
 
 # Huawei Services
 -keep class com.huawei.hianalytics.**{ *; }

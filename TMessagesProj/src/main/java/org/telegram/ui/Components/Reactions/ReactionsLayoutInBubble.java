@@ -31,7 +31,6 @@ import org.telegram.ui.recyclerview.ChatListItemAnimator;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
-import org.telegram.messenger.DocumentObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
@@ -42,7 +41,6 @@ import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
-import org.telegram.messenger.SvgHelper;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
@@ -148,6 +146,7 @@ public class ReactionsLayoutInBubble {
         return 0;
     }
 
+    public boolean staticQuote;
     public boolean tags;
     public ReactionsLayoutInBubble(View parentView) {
         this.parentView = parentView;
@@ -167,14 +166,16 @@ public class ReactionsLayoutInBubble {
     }
 
     public void setMessage(MessageObject messageObject, boolean isSmall, boolean isTag, Theme.ResourcesProvider resourcesProvider) {
-        if (messageObject != null && currentAccount != messageObject.currentAccount) {
-            resetForAccount(messageObject.currentAccount);
-        }
         final boolean sameMessage = this.messageObject != null && messageObject != null
                 && this.messageObject.currentAccount == messageObject.currentAccount
                 && this.messageObject.getDialogId() == messageObject.getDialogId()
                 && (this.messageObject == messageObject || this.messageObject.getId() != 0
                     && this.messageObject.getId() == messageObject.getId());
+        if (!sameMessage) {
+            resetForAccount(messageObject == null ? currentAccount : messageObject.currentAccount);
+        } else if (this.isSmall != isSmall || this.tags != isTag) {
+            cancelPress();
+        }
         this.resourcesProvider = resourcesProvider;
         this.isSmall = isSmall;
         this.tags = isTag;
@@ -192,6 +193,9 @@ public class ReactionsLayoutInBubble {
 
             comparator.dialogId = messageObject.getDialogId();
             if (messageObject.messageOwner.reactions != null && messageObject.messageOwner.reactions.results != null) {
+                final TLRPC.Peer peer = messageObject.messageOwner.peer_id;
+                final boolean showAvatars = !staticQuote || peer != null && (peer.user_id != 0 || peer.chat_id != 0
+                        || peer.channel_id != 0 && messageObject.isSupergroup());
                 int totalCount = 0;
                 for (int i = 0; i < messageObject.messageOwner.reactions.results.size(); i++) {
                     totalCount += messageObject.messageOwner.reactions.results.get(i).count;
@@ -266,7 +270,7 @@ public class ReactionsLayoutInBubble {
                     button.inGroup = messageObject.hasValidGroupId();
                     reactionButtons.add(button);
                     hasPaidReaction = hasPaidReaction || button.paid;
-                    if (!isSmall && !isTag && messageObject.messageOwner.reactions.recent_reactions != null) {
+                    if (showAvatars && !isSmall && !isTag && messageObject.messageOwner.reactions.recent_reactions != null) {
                         ArrayList<TLObject> users = null;
 
                         if (messageObject.getDialogId() > 0 && !UserObject.isReplyUser(messageObject.getDialogId())) {
@@ -338,8 +342,10 @@ public class ReactionsLayoutInBubble {
             if (!isSmall && !reactionButtons.isEmpty()) {
                 comparator.currentAccount = currentAccount;
                 Collections.sort(reactionButtons, comparator);
-                for (int i = 0; i < reactionButtons.size(); i++) {
-                    reactionButtons.get(i).reactionCount.lastDrawnPosition = pointer++;
+                if (!staticQuote) {
+                    for (int i = 0; i < reactionButtons.size(); i++) {
+                        reactionButtons.get(i).reactionCount.lastDrawnPosition = pointer++;
+                    }
                 }
             }
             hasUnreadReactions = MessageObject.hasUnreadReactions(messageObject.messageOwner);
@@ -348,16 +354,26 @@ public class ReactionsLayoutInBubble {
             oldButtons.get(i).detach();
         }
         isEmpty = reactionButtons.isEmpty();
+        if (lastSelectedButton != null) {
+            ReactionButton replacement = null;
+            for (ReactionButton button : reactionButtons) {
+                if (TextUtils.equals(button.key, lastSelectedButton.key)) {
+                    replacement = button;
+                    break;
+                }
+            }
+            if (replacement == null) {
+                cancelPress();
+            } else if (replacement != lastSelectedButton) {
+                lastSelectedButton.bounce.setPressed(false);
+                lastSelectedButton = replacement;
+                replacement.bounce.setPressed(pressed);
+            }
+        }
     }
 
     private void resetForAccount(int account) {
-        if (longPressRunnable != null) {
-            AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
-            longPressRunnable = null;
-        }
-        if (lastSelectedButton != null) lastSelectedButton.bounce.setPressed(false);
-        lastSelectedButton = null;
-        pressed = false;
+        cancelPress();
         HashSet<ReactionButton> retired = new HashSet<>(reactionButtons);
         retired.addAll(outButtons);
         retired.addAll(lastDrawingReactionButtons.values());
@@ -426,7 +442,7 @@ public class ReactionsLayoutInBubble {
                 button.height = dp(26);
             }
 
-            if (currentX + button.width > availableWidth) {
+            if (currentX > 0 && currentX + button.width > availableWidth) {
                 reactionLineWidths.add(currentX);
                 currentX = 0;
                 currentY += button.height + dp(4);
@@ -451,6 +467,7 @@ public class ReactionsLayoutInBubble {
                         reactionButtons.get(k).x += thisLineOffset;
                     }
                     fromP = i;
+                    startY = reactionButtons.get(i).y;
                 }
             }
             int last = reactionButtons.size() - 1;
@@ -532,6 +549,7 @@ public class ReactionsLayoutInBubble {
                 reactionButton.detachPreview();
             }
             if (Objects.equals(reactionButton.reaction.hashCode(), scrimViewReaction)) {
+                if (drawOnlyReaction == null) reactionButton.effectBounds.setEmpty();
                 continue;
             }
             if (drawOnlyReaction != null && reactionButton.reaction.hashCode() != drawOnlyReaction) {
@@ -544,13 +562,13 @@ public class ReactionsLayoutInBubble {
                 x = reactionButton.x * animationProgress + reactionButton.animateFromX * (1f - animationProgress);
                 y = reactionButton.y * animationProgress + reactionButton.animateFromY * (1f - animationProgress);
             }
-            float alpha = 1f;
-            if (animationProgress != 1f && reactionButton.animationType == ANIMATION_TYPE_IN) {
-                float s = 0.5f + 0.5f * animationProgress;
-                alpha = animationProgress;
-                canvas.scale(s, s, totalX + x + reactionButton.width / 2f, totalY + y + reactionButton.height / 2f);
+            float alpha = reactionButton.animationType == ANIMATION_TYPE_IN ? animationProgress : 1f;
+            float scale = 0.5f + 0.5f * alpha;
+            if (alpha != 1f) {
+                canvas.scale(scale, scale, totalX + x + reactionButton.width / 2f, totalY + y + reactionButton.height / 2f);
             }
             reactionButton.draw(canvas, totalX + x, totalY + y, reactionButton.animationType == ANIMATION_TYPE_MOVE ? animationProgress : 1f, alpha, drawOnlyReaction != null, scrimDirection, scrimProgress);
+            if (drawOnlyReaction == null) reactionButton.recordEffectBounds(totalX + x, totalY + y, scale, alpha);
             canvas.restore();
         }
 
@@ -592,10 +610,9 @@ public class ReactionsLayoutInBubble {
                 x = reactionButton.x * animationProgress + reactionButton.animateFromX * (1f - animationProgress);
                 y = reactionButton.y * animationProgress + reactionButton.animateFromY * (1f - animationProgress);
             }
-            float alpha = 1f;
-            if (animationProgress != 1f && reactionButton.animationType == ANIMATION_TYPE_IN) {
-                float s = 0.5f + 0.5f * animationProgress;
-                alpha = animationProgress;
+            float alpha = reactionButton.animationType == ANIMATION_TYPE_IN ? animationProgress : 1f;
+            if (alpha != 1f) {
+                float s = 0.5f + 0.5f * alpha;
                 canvas.scale(s, s, totalX + x + reactionButton.width / 2f, totalY + y + reactionButton.height / 2f);
             }
             needsInvalidate = reactionButton.drawOverlay(canvas, totalX + x, totalY + y, reactionButton.animationType == ANIMATION_TYPE_MOVE ? animationProgress : 1f, alpha, false) || needsInvalidate;
@@ -634,7 +651,6 @@ public class ReactionsLayoutInBubble {
 
                 reactionButton.attachPreview(view);
                 scrimRect2.set((int) scrimRect.left, (int) scrimRect.top, (int) scrimRect.right, (int) scrimRect.bottom);
-
                 reactionButton.drawPreview(view, canvas, scrimRect, progress);
             }
         }
@@ -798,6 +814,16 @@ public class ReactionsLayoutInBubble {
         return lastDrawingReactionButtons.get(hash);
     }
 
+    ReactionButton getDrawnEffectButton(VisibleReaction reaction) {
+        for (int i = reactionButtons.size() - 1; i >= 0; i--) {
+            ReactionButton button = reactionButtons.get(i);
+            if (!button.effectBounds.isEmpty() && (button.paid ? reaction.isStar : reaction.isSame(button.reaction))) {
+                return button;
+            }
+        }
+        return null;
+    }
+
     public void setScrimReaction(Integer scrimViewReaction) {
         this.scrimViewReaction = scrimViewReaction;
     }
@@ -818,7 +844,7 @@ public class ReactionsLayoutInBubble {
 
         @Override
         protected boolean isPlaying() {
-            return ReactionsEffectOverlay.isPlaying(messageObject.getId(), messageObject.getGroupId(), visibleReaction);
+            return ReactionsEffectOverlay.isPlaying(messageObject, visibleReaction);
         }
 
         @Override
@@ -917,6 +943,9 @@ public class ReactionsLayoutInBubble {
         public TLRPC.Reaction reaction;
         VisibleReaction visibleReaction;
         android.graphics.Rect drawingImageRect = new Rect();
+        final RectF effectBounds = new RectF();
+        private float paintedBounceScale = 1f;
+        private int paintedWidth;
 
         public boolean hasName;
         public String name;
@@ -1039,15 +1068,9 @@ public class ReactionsLayoutInBubble {
                     } else {
                         imageReceiver.setImageBitmap(ApplicationLoader.applicationContext.getResources().getDrawable(R.drawable.star_reaction).mutate());
                     }
-
                     particles = reuseFrom != null && reuseFrom.particles != null ? reuseFrom.particles : new StarsReactionsSheet.Particles(StarsReactionsSheet.Particles.TYPE_RADIAL, SharedConfig.getDevicePerformanceClass() == SharedConfig.PERFORMANCE_CLASS_HIGH ? 18 : 8);
                 } else if (visibleReaction.emojicon != null) {
-                    TLRPC.TL_availableReaction r = MediaDataController.getInstance(currentAccount).getReactionsMap().get(visibleReaction.emojicon);
-                    if (r != null) {
-
-                        SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(r.static_icon, Theme.key_windowBackgroundGray, 1.0f);
-                        imageReceiver.setImage(ImageLocation.getForDocument(r.center_icon), "40_40_lastreactframe", svgThumb, "webp", r, 1);
-                    }
+                    ReactionsUtils.bindStandardReactionIcon(imageReceiver, currentAccount, visibleReaction.emojicon, false);
                 } else if (visibleReaction.documentId != 0) {
                     if (reuseFrom != null && reuseFrom.emojiPresentation != null && reuseFrom.emojiPresentation.isCurrentConfig()
                             && reuseFrom.parentView == parentView && reuseFrom.isSmall == isSmall && reuseFrom.isTag == isTag
@@ -1142,8 +1165,8 @@ public class ReactionsLayoutInBubble {
                 particles.draw(canvas, textColor, alpha);
                 canvas.restore();
             }
-            canvas.restoreToCount(save);
 
+            canvas.restoreToCount(save);
             return needsPostInvalidate;
         }
 
@@ -1156,7 +1179,7 @@ public class ReactionsLayoutInBubble {
                     imageReceiver.setAlpha(alpha);
                     imageReceiver.setRoundRadius(0);
                 }
-                    drawImage(canvas, drawingImageRect, alpha);
+                drawImage(canvas, drawingImageRect, alpha);
                 return;
             }
 
@@ -1247,6 +1270,8 @@ public class ReactionsLayoutInBubble {
                 w = (int) (width * progress + animateFromWidth * (1f - progress));
             }
             AndroidUtilities.rectTmp.set(x, y, x + w, y + height);
+            paintedBounceScale = bounceScale;
+            paintedWidth = w;
             if (bounceScale != 1f) {
                 restore = true;
                 canvas.save();
@@ -1313,8 +1338,9 @@ public class ReactionsLayoutInBubble {
                 tx = textDrawable.getCurrentWidth() + dp(4) * textDrawable.isNotEmpty();
             }
             if (scrimProgress > 0.0f && !isTag && scrimPreviewCounterDrawable != null && avatarsDrawable == null) {
+                final float counterOffset = Math.max(0, (dp(12) - scrimPreviewCounterDrawable.getCurrentWidth()) / 2f);
                 canvas.save();
-                canvas.translate(x + dp(hasName && !drawTagDot() ? 10 : (hasName ? 9 : 8)) + dp(20) + dp(animatedEmojiDrawable != null ? 5 : 2), y - dp(1));
+                canvas.translate(x + dp(hasName && !drawTagDot() ? 10 : (hasName ? 9 : 8)) + dp(20) + dp(animatedEmojiDrawable != null ? 5 : 2) + counterOffset, y - dp(1));
                 scrimPreviewCounterDrawable.setBounds(0, 0, width, height);
                 scrimPreviewCounterDrawable.draw(canvas);
                 scrimPreviewCounterDrawable.setAlpha((int) (0xFF * alpha));
@@ -1371,12 +1397,29 @@ public class ReactionsLayoutInBubble {
         protected boolean drawTagDot() {
             return true;
         }
+
         private void updateImageBounds(float x, float y) {
             final int size = dp(isSmall ? 14 : paid ? 22 : animatedEmojiDrawable != null ? 24 : 20);
             final int inset = isSmall ? 0 : dp(paid ? 4 : animatedEmojiDrawable != null ? 6 : 8) - (isTag ? dp(2) : 0);
             final int left = (int) x + inset;
             final int top = (int) y + (isSmall ? 0 : (int) ((height - size) / 2f));
             drawingImageRect.set(left, top, left + size, top + size);
+        }
+
+        private void recordEffectBounds(float x, float y, float entryScale, float alpha) {
+            if (alpha <= 0f) {
+                effectBounds.setEmpty();
+                return;
+            }
+            effectBounds.set(drawingImageRect);
+            final float cy = y + height / 2f;
+            if (!isSmall && paintedBounceScale != 1f) scaleEffectBounds(x + paintedWidth / 2f, cy, paintedBounceScale);
+            if (entryScale != 1f) scaleEffectBounds(x + width / 2f, cy, entryScale);
+        }
+
+        private void scaleEffectBounds(float cx, float cy, float scale) {
+            effectBounds.set(cx + (effectBounds.left - cx) * scale, cy + (effectBounds.top - cy) * scale,
+                    cx + (effectBounds.right - cx) * scale, cy + (effectBounds.bottom - cy) * scale);
         }
 
         private void drawImage(Canvas canvas, Rect bounds, float alpha) {
@@ -1439,7 +1482,7 @@ public class ReactionsLayoutInBubble {
                         imageReceiver.markLoadingPlaceholderPresented();
                     }
                     if (alpha > 0f || !imageReceiver.hasReadyImage()) {
-                    imageReceiver.draw(canvas);
+                        imageReceiver.draw(canvas);
                     }
                 }
                 lastImageDrawn = true;
@@ -1486,6 +1529,7 @@ public class ReactionsLayoutInBubble {
             attachedEmojiPresentation = null;
             attachedEmojiDrawable = null;
         }
+
         public void attach() {
             attached = true;
             if (imageReceiver != null) {
@@ -1567,20 +1611,17 @@ public class ReactionsLayoutInBubble {
                 if (visibleReaction.isStar) {
 
                 } else if (visibleReaction.emojicon != null) {
-                    TLRPC.TL_availableReaction r = MediaDataController.getInstance(currentAccount).getReactionsMap().get(visibleReaction.emojicon);
-                    if (r != null && r.activate_animation != null) {
-
-                        SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(r.static_icon, Theme.key_windowBackgroundGray, 1.0f);
-                        previewImageReceiver = new ImageReceiver(parent);
-                        previewImageReceiver.setCurrentAccount(currentAccount);
-                        previewImageReceiver.setLayerNum(7);
-                        previewImageReceiver.onAttachedToWindow();
-                        previewImageReceiver.setRoundRadius(dp(14));
-                        previewImageReceiver.setAllowStartLottieAnimation(true);
-                        previewImageReceiver.setAllowStartAnimation(true);
-                        previewImageReceiver.setAutoRepeat(1);
-                        previewImageReceiver.setAllowDecodeSingleFrame(true);
-                        previewImageReceiver.setImage(ImageLocation.getForDocument(r.activate_animation), "140_140", svgThumb, null, r, 1);
+                    ImageReceiver receiver = new ImageReceiver(parent);
+                    receiver.setCurrentAccount(currentAccount);
+                    receiver.setLayerNum(7);
+                    receiver.setRoundRadius(dp(14));
+                    receiver.setAllowStartLottieAnimation(true);
+                    receiver.setAllowStartAnimation(true);
+                    receiver.setAutoRepeat(1);
+                    receiver.setAllowDecodeSingleFrame(true);
+                    if (ReactionsUtils.bindStandardReactionIcon(receiver, currentAccount, visibleReaction.emojicon, true)) {
+                        previewImageReceiver = receiver;
+                        receiver.onAttachedToWindow();
                     }
                 } else if (visibleReaction.documentId != 0) {
                     previewAnimatedEmojiDrawable = new AnimatedEmojiDrawable(AnimatedEmojiDrawable.CACHE_TYPE_ALERT_PREVIEW_LARGE_140, currentAccount, visibleReaction.documentId);
@@ -1649,9 +1690,22 @@ public class ReactionsLayoutInBubble {
     ReactionButton lastSelectedButton;
     boolean pressed;
     Runnable longPressRunnable;
+    private long pressGeneration;
+
+    private void cancelPress() {
+        pressGeneration++;
+        Runnable pending = longPressRunnable;
+        longPressRunnable = null;
+        if (pending != null) AndroidUtilities.cancelRunOnUIThread(pending);
+        ReactionButton selected = lastSelectedButton;
+        lastSelectedButton = null;
+        pressed = false;
+        if (selected != null) selected.bounce.setPressed(false);
+    }
 
     public boolean checkTouchEvent(MotionEvent event) {
         if (isEmpty || isSmall || messageObject == null || messageObject.messageOwner == null || messageObject.messageOwner.reactions == null) {
+            cancelPress();
             return false;
         }
         float eventX = event.getX();
@@ -1665,56 +1719,37 @@ public class ReactionsLayoutInBubble {
         float x = eventX - this.x;
         float y = eventY - this.y;
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            cancelPress();
             for (int i = 0, n = reactionButtons.size(); i < n; i++) {
                 if (x > reactionButtons.get(i).x && x < reactionButtons.get(i).x + reactionButtons.get(i).width &&
                     y > reactionButtons.get(i).y && y < reactionButtons.get(i).y + reactionButtons.get(i).height) {
                     lastX = event.getX();
                     lastY = eventY;
                     lastSelectedButton = reactionButtons.get(i);
-                    if (longPressRunnable != null) {
-                        AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
-                        longPressRunnable = null;
-                    }
                     lastSelectedButton.bounce.setPressed(true);
 
-                    final ReactionButton selectedButtonFinal = lastSelectedButton;
+                    final String selectedKey = lastSelectedButton.key;
+                    final long owner = pressGeneration;
                     AndroidUtilities.runOnUIThread(longPressRunnable = () -> {
-                        didPressReaction(selectedButtonFinal.reactionCount, true, 0, 0);
-                        selectedButtonFinal.bounce.setPressed(false);
-                        lastSelectedButton = null;
-                        pressed = false;
-                        longPressRunnable = null;
-
+                        if (owner != pressGeneration || !pressed || !attached || lastSelectedButton == null
+                                || !TextUtils.equals(selectedKey, lastSelectedButton.key)) return;
+                        ReactionButton selected = lastSelectedButton;
+                        cancelPress();
+                        didPressReaction(selected.reactionCount, true, 0, 0);
                     }, ViewConfiguration.getLongPressTimeout());
                     pressed = true;
                     break;
                 }
             }
         } else if (event.getAction() == MotionEvent.ACTION_MOVE) {
-            if (pressed && Math.abs(event.getX() - lastX) > touchSlop || Math.abs(eventY - lastY) > touchSlop) {
-                pressed = false;
-                if (lastSelectedButton != null) {
-                    lastSelectedButton.bounce.setPressed(false);
-                }
-                lastSelectedButton = null;
-                if (longPressRunnable != null) {
-                    AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
-                    longPressRunnable = null;
-                }
+            if (pressed && (Math.abs(event.getX() - lastX) > touchSlop || Math.abs(eventY - lastY) > touchSlop)) {
+                cancelPress();
             }
         } else if (event.getAction() == MotionEvent.ACTION_UP || event.getAction() == MotionEvent.ACTION_CANCEL) {
-            if (longPressRunnable != null) {
-                AndroidUtilities.cancelRunOnUIThread(longPressRunnable);
-                longPressRunnable = null;
-            }
-            if (pressed && lastSelectedButton != null && event.getAction() == MotionEvent.ACTION_UP) {
-                didPressReaction(lastSelectedButton.reactionCount, false, event.getX(), eventY);
-            }
-            pressed = false;
-            if (lastSelectedButton != null) {
-                lastSelectedButton.bounce.setPressed(false);
-            }
-            lastSelectedButton = null;
+            ReactionButton selected = lastSelectedButton;
+            boolean click = pressed && selected != null && event.getAction() == MotionEvent.ACTION_UP;
+            cancelPress();
+            if (click) didPressReaction(selected.reactionCount, false, event.getX(), eventY);
         }
         return pressed;
     }
@@ -1767,7 +1802,6 @@ public class ReactionsLayoutInBubble {
                     return o2.realCount - o1.realCount;
                 }
             }
-
             return o1.reactionCount.lastDrawnPosition - o2.reactionCount.lastDrawnPosition;
         }
     }
@@ -1783,6 +1817,7 @@ public class ReactionsLayoutInBubble {
     }
 
     public void onDetachFromWindow() {
+        cancelPress();
         attached = false;
         for (int i = 0; i < reactionButtons.size(); i++) {
             reactionButtons.get(i).detach();
@@ -1800,14 +1835,13 @@ public class ReactionsLayoutInBubble {
 
     public void animateReaction(VisibleReaction reaction) {
         if (reaction.documentId == 0 && animatedReactions.get(reaction) == null) {
+            TLRPC.TL_availableReaction r = MediaDataController.getInstance(currentAccount).getReactionsMap().get(reaction.emojicon);
+            if (r == null || !ReactionsUtils.hasReactionMedia(r.center_icon)) return;
             ImageReceiver imageReceiver = new ImageReceiver();
             imageReceiver.setCurrentAccount(currentAccount);
             imageReceiver.setParentView(parentView);
             imageReceiver.setUniqKeyPrefix(Integer.toString(animationUniq++));
-            TLRPC.TL_availableReaction r = MediaDataController.getInstance(currentAccount).getReactionsMap().get(reaction.emojicon);
-            if (r != null) {
-                imageReceiver.setImage(ImageLocation.getForDocument(r.center_icon), "40_40_nolimit", null, "tgs", r, 1);
-            }
+            imageReceiver.setImage(ImageLocation.getForDocument(r.center_icon), "40_40_nolimit", null, "tgs", r, 1);
             imageReceiver.setAutoRepeat(0);
             imageReceiver.onAttachedToWindow();
             animatedReactions.put(reaction, imageReceiver);

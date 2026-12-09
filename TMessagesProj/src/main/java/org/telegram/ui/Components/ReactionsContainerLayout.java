@@ -241,6 +241,81 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
     public float bubblesOffset;
     private float miniBubblesOffset;
 
+    private boolean reactionPreferencesAttached;
+    private boolean reactionPreferencesBound;
+    private boolean reactionPreferencesUsesCache;
+    private int reactionPreferencesAccount = -1;
+    private long reactionPreferencesGeneration = -1;
+    private long reactionPreferencesBinding;
+
+    private void bindReactionPreferenceObserver() {
+        if (!reactionPreferencesAttached || !reactionPreferencesBound || !reactionPreferencesUsesCache || type == TYPE_MESSAGE_EFFECTS) return;
+        if (reactionPreferencesAccount >= 0) {
+            NotificationCenter.getInstance(reactionPreferencesAccount).removeObserver(this, NotificationCenter.reactionPreferencesUpdated);
+        }
+        reactionPreferencesAccount = currentAccount;
+        reactionPreferencesGeneration = MediaDataController.getInstance(currentAccount).getMediaPreferencesGeneration();
+        NotificationCenter.getInstance(reactionPreferencesAccount).addWeakObserver(this, NotificationCenter.reactionPreferencesUpdated);
+        refreshReactionPreferences();
+    }
+
+    private boolean currentReactionPreferenceView(long binding) {
+        return reactionPreferencesAttached && reactionPreferencesBound && binding == reactionPreferencesBinding
+                && reactionPreferencesAccount == currentAccount
+                && reactionPreferencesGeneration == MediaDataController.getInstance(currentAccount).getMediaPreferencesGeneration();
+    }
+
+    private static final class ReactionPreferenceScroll {
+        final RecyclerView.LayoutManager manager;
+        final android.os.Parcelable state;
+        ReactionPreferenceScroll(RecyclerView view) {
+            manager = view == null ? null : view.getLayoutManager();
+            state = manager == null ? null : manager.onSaveInstanceState();
+        }
+        void restore() {
+            if (manager != null && state != null) manager.onRestoreInstanceState(state);
+        }
+    }
+
+    private void refreshReactionPreferences() {
+        final long binding = reactionPreferencesBinding;
+        if (!currentReactionPreferenceView(binding) || !reactionPreferencesUsesCache
+                || getVisibility() != View.VISIBLE || !isShown() || getAlpha() <= 0
+                || type == TYPE_MESSAGE_EFFECTS || type == TYPE_STICKER_SET_EMOJI) return;
+        List<ReactionsLayoutInBubble.VisibleReaction> next = new ArrayList<>();
+        if (hasStar) next.add(ReactionsLayoutInBubble.VisibleReaction.asStar());
+        fillRecentReactionsList(next);
+        filterReactions(next);
+        if (!currentReactionPreferenceView(binding)) return;
+        boolean expandable = !hitLimit && (!allReactionsAvailable && next.size() > 16
+                || allReactionsAvailable && !UserConfig.getInstance(currentAccount).isPremium()
+                && MessagesController.getInstance(currentAccount).premiumFeaturesBlocked());
+        if (type == TYPE_TAGS && !UserConfig.getInstance(currentAccount).isPremium()) expandable = false;
+        if (allReactionsList.equals(next) && showExpandableReactions == expandable) return;
+        ReactionPreferenceScroll strip = new ReactionPreferenceScroll(recyclerListView);
+        showExpandableReactions = expandable;
+        setVisibleReactionsList(next, false);
+        if (!currentReactionPreferenceView(binding)) return;
+        strip.restore();
+        CustomEmojiReactionsWindow window = reactionsWindow;
+        if (window == null || !window.isShowing()) return;
+        org.telegram.ui.SelectAnimatedEmojiDialog dialog = window.getSelectAnimatedEmojiDialog();
+        if (dialog == null || !currentReactionPreferenceView(binding)) return;
+        ReactionPreferenceScroll normal = new ReactionPreferenceScroll(dialog.emojiGridView);
+        ReactionPreferenceScroll search = new ReactionPreferenceScroll(dialog.emojiSearchGridView);
+        boolean scrolled = dialog.emojiGridView.scrolledByUserOnce;
+        dialog.emojiGridView.scrolledByUserOnce = true;
+        try {
+            window.setRecentReactions(next);
+        } finally {
+            if (currentReactionPreferenceView(binding) && reactionsWindow == window && window.isShowing()) {
+                dialog.emojiGridView.scrolledByUserOnce = scrolled;
+                normal.restore();
+                search.restore();
+            }
+        }
+    }
+
     public ReactionsContainerLayout(int type, BaseFragment fragment, @NonNull Context context, int currentAccount, Theme.ResourcesProvider resourcesProvider) {
         super(context);
         this.type = type;
@@ -1093,9 +1168,6 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
         invalidateShaders();
     }
 
-    /**
-     * Invalidates shaders
-     */
     @Override
     public void updateColors() {
         try {
@@ -1126,7 +1198,11 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
         colors.add(Theme.key_dialogBackground);
     }
 
+    /**
+     * Invalidates shaders
+     */
     private int shadowShaderColor;
+
     private void invalidateShaders() {
         int dp = dp(24);
         float cy = getHeight() / 2f;
@@ -1146,16 +1222,21 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
     }
 
     public void setMessage(MessageObject message, TLRPC.ChatFull chatFull, boolean animated) {
+        ++reactionPreferencesBinding;
+        reactionPreferencesBound = true;
+        reactionPreferencesUsesCache = false;
         this.messageObject = message;
         int chosenCount = 0;
-        if (messageObject != null && messageObject.messageOwner != null && messageObject.messageOwner.reactions != null) {
-            for (TLRPC.ReactionCount reactionCount : messageObject.messageOwner.reactions.results) {
+        TLRPC.MessageReactions existing = messageObject == null || messageObject.messageOwner == null
+                ? null : messageObject.messageOwner.reactions;
+        if (existing != null && existing.results != null) {
+            for (TLRPC.ReactionCount reactionCount : existing.results) {
                 if (!(reactionCount.reaction instanceof TLRPC.TL_reactionPaid)) {
                     chosenCount++;
                 }
             }
         }
-        hitLimit = type == TYPE_DEFAULT && messageObject != null && chosenCount >= MessagesController.getInstance(currentAccount).getChatMaxUniqReactions(messageObject.getDialogId());
+        hitLimit = type == TYPE_DEFAULT && chosenCount > 0 && chosenCount >= MessagesController.getInstance(currentAccount).getChatMaxUniqReactions(messageObject.getDialogId());
         channelReactions = type == TYPE_DEFAULT && messageObject != null && ChatObject.isChannelAndNotMegaGroup(MessagesController.getInstance(currentAccount).getChat(-messageObject.getDialogId()));
         TLRPC.ChatFull reactionsChat = chatFull;
         List<ReactionsLayoutInBubble.VisibleReaction> visibleReactions = new ArrayList<>();
@@ -1171,6 +1252,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
         hasStar = false;
         if (type == TYPE_TAGS) {
             allReactionsAvailable = UserConfig.getInstance(currentAccount).isPremium();
+            reactionPreferencesUsesCache = true;
             fillRecentReactionsList(visibleReactions);
         } else if (type == TYPE_MESSAGE_EFFECTS) {
             allReactionsAvailable = true;
@@ -1181,7 +1263,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
                 hasStar = true;
                 visibleReactions.add(ReactionsLayoutInBubble.VisibleReaction.asStar());
             }
-            for (TLRPC.ReactionCount result : messageObject.messageOwner.reactions.results) {
+            for (TLRPC.ReactionCount result : existing.results) {
                 visibleReactions.add(ReactionsLayoutInBubble.VisibleReaction.fromTL(result.reaction));
             }
         } else if (reactionsChat != null) {
@@ -1196,9 +1278,10 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
                 } else {
                     allReactionsAvailable = false;
                 }
+                reactionPreferencesUsesCache = allReactionsAvailable;
                 fillRecentReactionsList(visibleReactions);
-            } else if (reactionsChat.available_reactions instanceof TLRPC.TL_chatReactionsSome) {
-                TLRPC.TL_chatReactionsSome reactionsSome = (TLRPC.TL_chatReactionsSome) reactionsChat.available_reactions;
+            } else if (reactionsChat.available_reactions instanceof TLRPC.TL_chatReactionsSome reactionsSome
+                    && reactionsSome.reactions != null) {
                 for (TLRPC.Reaction s : reactionsSome.reactions) {
                     for (TLRPC.TL_availableReaction a : MediaDataController.getInstance(currentAccount).getEnabledReactionsList()) {
                         if (s instanceof TLRPC.TL_reactionEmoji && a.reaction.equals(((TLRPC.TL_reactionEmoji) s).emoticon)) {
@@ -1213,6 +1296,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
             }
         } else {
             allReactionsAvailable = true;
+            reactionPreferencesUsesCache = true;
             fillRecentReactionsList(visibleReactions);
         }
         filterReactions(visibleReactions);
@@ -1232,9 +1316,14 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
                 }
             }
         }
+        if (reactionPreferencesAttached && (reactionPreferencesAccount != currentAccount
+                || reactionPreferencesGeneration != MediaDataController.getInstance(currentAccount).getMediaPreferencesGeneration())) {
+            bindReactionPreferenceObserver();
+        }
     }
 
     public void setStoryItem(TL_stories.StoryItem storyItem) {
+        ++reactionPreferencesBinding;
         selectedReactions.clear();
         if (storyItem != null && storyItem.sent_reaction != null) {
             selectedReactions.add(ReactionsLayoutInBubble.VisibleReaction.fromTL(storyItem.sent_reaction));
@@ -1244,6 +1333,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 
 
     public void setSelectedReaction(ReactionsLayoutInBubble.VisibleReaction visibleReaction) {
+        ++reactionPreferencesBinding;
         selectedReactions.clear();
         if (visibleReaction != null) {
             selectedReactions.add(visibleReaction);
@@ -1688,7 +1778,12 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
     }
 
     public void setCurrentAccount(int currentAccount) {
+        if (this.currentAccount == currentAccount) return;
         this.currentAccount = currentAccount;
+        ++reactionPreferencesBinding;
+        reactionPreferencesBound = false;
+        if (reactionPreferencesAccount >= 0) NotificationCenter.getInstance(reactionPreferencesAccount).removeObserver(this, NotificationCenter.reactionPreferencesUpdated);
+        reactionPreferencesAccount = -1;
     }
 
     public void setFragment(BaseFragment lastFragment) {
@@ -2054,7 +2149,15 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 
         private void setReaction(ReactionsLayoutInBubble.VisibleReaction react, int position) {
             updateSelected(react, false);
-            if (currentReaction != null && currentReaction.equals(react)) {
+            boolean enterAnimation = react.isStar;
+            if (!enterAnimation && react.emojicon != null && (showCustomEmojiReaction() || allReactionsIsDefault)
+                    && LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS)) {
+                TLRPC.TL_availableReaction available = MediaDataController.getInstance(currentAccount).getReactionsMap().get(react.emojicon);
+                enterAnimation = available != null && ReactionsUtils.hasReactionMedia(available.appear_animation)
+                        && ReactionsUtils.hasReactionMedia(available.select_animation);
+            }
+            enterAnimation &= type != TYPE_STICKER_SET_EMOJI && !react.isEffect;
+            if (currentReaction != null && currentReaction.equals(react) && hasEnterAnimation == enterAnimation) {
                 this.position = position;
                 updateImage(react);
                 return;
@@ -2074,10 +2177,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 
             resetAnimation();
             currentReaction = react;
-            hasEnterAnimation = currentReaction.isStar || (currentReaction.emojicon != null && (showCustomEmojiReaction() || allReactionsIsDefault)) && LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS);
-            if (type == TYPE_STICKER_SET_EMOJI || currentReaction.isEffect) {
-                hasEnterAnimation = false;
-            }
+            hasEnterAnimation = enterAnimation;
             if (currentReaction.isStar || currentReaction.emojicon != null) {
                 updateImage(react);
 
@@ -2146,26 +2246,32 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 //                }
             } else if (currentReaction.emojicon != null) {
                 TLRPC.TL_availableReaction defaultReaction = MediaDataController.getInstance(currentAccount).getReactionsMap().get(currentReaction.emojicon);
-                if (defaultReaction != null) {
-                    SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(defaultReaction.activate_animation, Theme.key_windowBackgroundWhiteGrayIcon, 0.2f);
-                    if (!LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS) || type == TYPE_STICKER_SET_EMOJI) {
-                        if (SharedConfig.getDevicePerformanceClass() <= SharedConfig.PERFORMANCE_CLASS_LOW || type == TYPE_STICKER_SET_EMOJI) {
-                            loopImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), "60_60_firstframe", null, null, hasEnterAnimation ? null : svgThumb, 0, "tgs", currentReaction, 0);
-                        } else {
-                            enterImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.appear_animation), ReactionsUtils.APPEAR_ANIMATION_FILTER, null, null, svgThumb, 0, "tgs", react, 0);
-                            loopImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), "60_60_firstframe", null, null, hasEnterAnimation ? null : svgThumb, 0, "tgs", currentReaction, 0);
-                        }
+                if (defaultReaction != null && ReactionsUtils.hasReactionMedia(defaultReaction.select_animation)) {
+                    String emoji = currentReaction.emojicon;
+                    if (hasEnterAnimation && ReactionsUtils.hasReactionMedia(defaultReaction.appear_animation)) {
+                        enterImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.appear_animation), ReactionsUtils.APPEAR_ANIMATION_FILTER, null, null, ReactionsUtils.standardEmojiFallback(emoji), 0, "tgs", react, 0);
                     } else {
-                        enterImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.appear_animation), ReactionsUtils.APPEAR_ANIMATION_FILTER, null, null, svgThumb, 0, "tgs", react, 0);
-                        loopImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), ReactionsUtils.SELECT_ANIMATION_FILTER, null, null, hasEnterAnimation ? null : svgThumb, 0, "tgs", currentReaction, 0);
+                        enterImageView.getImageReceiver().setImageBitmap(ReactionsUtils.standardEmojiFallback(emoji));
                     }
+                    String filter = LiteMode.isEnabled(LiteMode.FLAG_ANIMATED_EMOJI_REACTIONS)
+                            ? ReactionsUtils.SELECT_ANIMATION_FILTER : "60_60_firstframe";
+                    loopImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), filter, null, null, ReactionsUtils.standardEmojiFallback(emoji), 0, "tgs", currentReaction, 0);
                     if (enterImageView.getImageReceiver().getLottieAnimation() != null) {
                         enterImageView.getImageReceiver().getLottieAnimation().setCurrentFrame(0, false, true);
                     }
-                    pressedBackupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), ReactionsUtils.SELECT_ANIMATION_FILTER, null, null, svgThumb, 0, "tgs", react, 0);
+                    pressedBackupImageView.getImageReceiver().setImage(ImageLocation.getForDocument(defaultReaction.select_animation), ReactionsUtils.SELECT_ANIMATION_FILTER, null, null, ReactionsUtils.standardEmojiFallback(emoji), 0, "tgs", react, 0);
 
                     preloadImageReceiver.setAllowStartLottieAnimation(false);
-                    MediaDataController.getInstance(currentAccount).preloadImage(preloadImageReceiver, ImageLocation.getForDocument(defaultReaction.around_animation), ReactionsEffectOverlay.getFilterForAroundAnimation());
+                    if (ReactionsUtils.hasReactionMedia(defaultReaction.around_animation)) {
+                        MediaDataController.getInstance(currentAccount).preloadImage(preloadImageReceiver, ImageLocation.getForDocument(defaultReaction.around_animation), ReactionsEffectOverlay.getFilterForAroundAnimation());
+                    } else {
+                        preloadImageReceiver.clearImage();
+                    }
+                } else {
+                    enterImageView.getImageReceiver().setImageBitmap(ReactionsUtils.standardEmojiFallback(currentReaction.emojicon));
+                    loopImageView.getImageReceiver().setImageBitmap(ReactionsUtils.standardEmojiFallback(currentReaction.emojicon));
+                    pressedBackupImageView.getImageReceiver().setImageBitmap(ReactionsUtils.standardEmojiFallback(currentReaction.emojicon));
+                    preloadImageReceiver.clearImage();
                 }
                 if (lockIconView != null) {
                     lockIconView.setImageReceiver(loopImageView.getImageReceiver());
@@ -2419,16 +2525,21 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        reactionPreferencesAttached = true;
         NotificationCenter.getGlobalInstance().addWeakObserver(this, NotificationCenter.emojiLoaded);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.chatInfoDidLoad);
         if (type == TYPE_MESSAGE_EFFECTS) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.availableEffectsUpdate);
         }
+        bindReactionPreferenceObserver();
     }
 
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        reactionPreferencesAttached = false;
+        if (reactionPreferencesAccount >= 0) NotificationCenter.getInstance(reactionPreferencesAccount).removeObserver(this, NotificationCenter.reactionPreferencesUpdated);
+        reactionPreferencesAccount = -1;
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.chatInfoDidLoad);
         if (type == TYPE_MESSAGE_EFFECTS) {
@@ -2438,7 +2549,12 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.chatInfoDidLoad) {
+        if (id == NotificationCenter.reactionPreferencesUpdated) {
+            if (account != currentAccount || account != reactionPreferencesAccount || args.length < 2
+                    || (long) args[0] != reactionPreferencesGeneration) return;
+            int mask = (int) args[1];
+            if ((mask & (type == TYPE_TAGS ? 4 : 3)) != 0) refreshReactionPreferences();
+        } else if (id == NotificationCenter.chatInfoDidLoad) {
             TLRPC.ChatFull chatFull = (TLRPC.ChatFull) args[0];
             if (chatFull.id == waitingLoadingChatId && getVisibility() != View.VISIBLE && !(chatFull.available_reactions instanceof TLRPC.TL_chatReactionsNone)) {
                 setMessage(messageObject, null, true);
@@ -2462,6 +2578,7 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
 
     @Override
     public void setAlpha(float alpha) {
+        boolean becomingVisible = getAlpha() == 0 && alpha > 0;
         if (getAlpha() != alpha && alpha == 0) {
             lastVisibleViews.clear();
             for (int i = 0; i < recyclerListView.getChildCount(); i++) {
@@ -2472,6 +2589,13 @@ public class ReactionsContainerLayout extends FrameLayout implements Notificatio
             }
         }
         super.setAlpha(alpha);
+        if (becomingVisible) refreshReactionPreferences();
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility == View.VISIBLE) refreshReactionPreferences();
     }
 
     @Override

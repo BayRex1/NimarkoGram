@@ -10,6 +10,7 @@
 
 package org.telegram.ui.Components;
 
+import org.telegram.utils.wallpaper.drawable.MotionBackgroundDrawable;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.lerp;
 
@@ -39,7 +40,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.text.MeasuredText;
 import android.os.Build;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
 import androidx.annotation.NonNull;
@@ -92,6 +95,8 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
     private boolean skipBackgroundDrawing;
     SnowflakesEffect snowflakesEffect;
     public View backgroundView;
+    private GiftContainer giftContainer;
+    private GiftView giftView;
     boolean attached;
 
     public boolean needBlur;
@@ -118,6 +123,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
     private final int TOP_CLIP_OFFSET = (int) (10 + DOWN_SCALE * 2);
     private static DispatchQueue blurQueue;
     ValueAnimator blurCrossfade;
+    private long blurLifecycleGeneration;
     public boolean invalidateBlur;
     int count;
     int times;
@@ -166,8 +172,19 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         }
 
         @Override
+        public void setVisibility(int visibility) {
+            super.setVisibility(visibility);
+            if (giftContainer != null) {
+                giftContainer.updateVisibility();
+            }
+        }
+
+        @Override
         protected void onDraw(Canvas canvas) {
             if (backgroundDrawable == null || skipBackgroundDrawing) {
+                if (giftContainer != null) {
+                    giftContainer.hide();
+                }
                 return;
             }
             Drawable newDrawable = getNewDrawable();
@@ -177,9 +194,17 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                     oldBackgroundDrawable = backgroundDrawable;
                     oldBackgroundMotion = backgroundMotion;
                 }
+                if (backgroundDrawable instanceof MotionBackgroundDrawable) {
+                    ((MotionBackgroundDrawable) backgroundDrawable).setGiftView(null);
+                }
                 if (newDrawable instanceof MotionBackgroundDrawable) {
                     MotionBackgroundDrawable motionBackgroundDrawable = (MotionBackgroundDrawable) newDrawable;
                     motionBackgroundDrawable.setParentView(backgroundView);
+                    motionBackgroundDrawable.setOnStaticChangedListener(staticChangedListener);
+                    motionBackgroundDrawable.setGiftView(giftView);
+                }
+                if (backgroundDrawable instanceof MotionBackgroundDrawable && oldBackgroundDrawable != backgroundDrawable) {
+                    ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(null);
                 }
                 backgroundDrawable = newDrawable;
                 if (attached && backgroundDrawable instanceof ChatBackgroundDrawable) {
@@ -230,7 +255,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                         float scale = Math.max(scaleX, scaleY);
                         int width = (int) Math.ceil(drawable.getIntrinsicWidth() * scale * parallaxScale);
                         int height = (int) Math.ceil(drawable.getIntrinsicHeight() * scale * parallaxScale);
-                        int x = (getMeasuredWidth() - width) / 2 + (int) translationX;
+                        int x = (int) translationX;
                         int y = backgroundTranslationY + (viewHeight - height) / 2 + actionBarHeight + (int) translationY;
                         canvas.save();
                         canvas.clipRect(0, actionBarHeight, width, getMeasuredHeight() - bottomClip);
@@ -238,14 +263,19 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                         drawable.draw(canvas);
                         checkSnowflake(canvas);
                         canvas.restore();
+                        if (a == 1) {
+                            placeGift(motionBackgroundDrawable);
+                        }
                     } else {
+                        if (a == 1 && giftContainer != null) {
+                            giftContainer.hide();
+                        }
                         if (bottomClip != 0) {
                             canvas.save();
                             canvas.clipRect(0, 0, getMeasuredWidth(), getRootView().getMeasuredHeight() - bottomClip);
                         }
-                        motionBackgroundDrawable.setTranslationY(backgroundTranslationY);
                         int bottom = (int) (getRootView().getMeasuredHeight() - backgroundTranslationY + translationY);
-                        drawable.setBounds(0, 0, getMeasuredWidth(), bottom);
+                        drawable.setBounds(0, backgroundTranslationY, getMeasuredWidth(), backgroundTranslationY + bottom);
                         drawable.draw(canvas);
                         if (bottomClip != 0) {
                             canvas.restore();
@@ -323,6 +353,12 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                         canvas.restore();
                     }
                 }
+                if (a == 1 && giftContainer != null) {
+                    if (!(drawable instanceof MotionBackgroundDrawable)) {
+                        giftContainer.hide();
+                    }
+                    giftContainer.setAlpha(oldBackgroundDrawable != null && parentLayout != null ? themeAnimationValue : 1f);
+                }
                 if (a == 0 && oldBackgroundDrawable != null && themeAnimationValue >= 1.0f) {
                     if (attached && oldBackgroundDrawable instanceof ChatBackgroundDrawable) {
                         ((ChatBackgroundDrawable) oldBackgroundDrawable).onDetachedFromWindow(backgroundView);
@@ -334,6 +370,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                     oldBackgroundMotion = false;
                     checkMotion();
                     backgroundView.invalidate();
+                    AndroidUtilities.runOnUIThread(staticChangedListener);
                 }
             }
             if (themeAnimationValue != 1f) {
@@ -352,6 +389,107 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
 
     }
 
+    private final MotionBackgroundDrawable.GiftPlacement giftPlacement = new MotionBackgroundDrawable.GiftPlacement();
+
+    private void placeGift(MotionBackgroundDrawable drawable) {
+        if (giftContainer == null) {
+            return;
+        }
+        if (!drawable.getGiftPlacement(giftPlacement)) {
+            giftContainer.hide();
+            return;
+        }
+        giftContainer.place(giftPlacement);
+    }
+
+    public boolean isBackgroundChild(View child) {
+        return child != null && (child == backgroundView || child == giftContainer);
+    }
+
+    private final class GiftContainer extends FrameLayout {
+        final GiftView gift;
+        private float centerX, centerY;
+        private boolean placed;
+
+        GiftContainer(Context context) {
+            super(context);
+            setVisibility(INVISIBLE);
+            gift = new GiftView(context);
+            addView(gift, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            applyPosition();
+        }
+
+        void place(MotionBackgroundDrawable.GiftPlacement p) {
+            final int w = Math.max(1, (int) Math.ceil(p.width));
+            final int h = Math.max(1, (int) Math.ceil(p.height));
+            final double angle = Math.toRadians(p.rotation);
+            final float cos = (float) Math.abs(Math.cos(angle)), sin = (float) Math.abs(Math.sin(angle));
+            final int cw = (int) Math.ceil(p.width * cos + p.height * sin) + 2;
+            final int ch = (int) Math.ceil(p.width * sin + p.height * cos) + 2;
+            resize(this, cw, ch);
+            resize(gift, w, h);
+            gift.setScaleX(p.width / w);
+            gift.setScaleY((p.mirrored ? -1 : 1) * p.height / h);
+            gift.setRotation(p.rotation);
+            gift.setTranslationX((cw - w) / 2f);
+            gift.setTranslationY((ch - h) / 2f);
+            centerX = p.centerX;
+            centerY = p.centerY;
+            applyPosition();
+            placed = true;
+            updateVisibility();
+        }
+
+        void hide() {
+            placed = false;
+            updateVisibility();
+        }
+
+        void updateVisibility() {
+            final int visibility = placed && backgroundView != null ? backgroundView.getVisibility() : INVISIBLE;
+            setVisibility(visibility == VISIBLE ? VISIBLE : INVISIBLE);
+        }
+
+        private void applyPosition() {
+            if (backgroundView == null) {
+                return;
+            }
+            setTranslationX(backgroundView.getLeft() + centerX - (getLeft() + getWidth() / 2f));
+            setTranslationY(backgroundView.getTop() + centerY - (getTop() + getHeight() / 2f));
+        }
+    }
+
+    private static void resize(View view, int width, int height) {
+        final ViewGroup.LayoutParams lp = view.getLayoutParams();
+        if (lp.width == width && lp.height == height && view.getWidth() == width && view.getHeight() == height) {
+            return;
+        }
+        lp.width = width;
+        lp.height = height;
+        view.requestLayout();
+        view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+        view.layout(view.getLeft(), view.getTop(), view.getLeft() + width, view.getTop() + height);
+    }
+
+    private final class GiftView extends View {
+        GiftView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            if (!(backgroundDrawable instanceof MotionBackgroundDrawable) || backgroundView == null) {
+                return;
+            }
+            ((MotionBackgroundDrawable) backgroundDrawable).drawGift(canvas, getWidth(), getHeight());
+        }
+    }
+
     public void onUpdateBackgroundDrawable(Drawable drawable) {
 
     }
@@ -362,11 +500,19 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         }
         if (backgroundView == null) {
             addView(backgroundView = new BackgroundView(getContext()), 0, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
+            addView(giftContainer = new GiftContainer(getContext()), 1, new FrameLayout.LayoutParams(0, 0, Gravity.TOP | Gravity.LEFT));
+            giftView = giftContainer.gift;
             checkLayerType();
+        }
+        if (backgroundDrawable instanceof MotionBackgroundDrawable) {
+            ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(null);
+            ((MotionBackgroundDrawable) backgroundDrawable).setGiftView(null);
         }
         if (bitmap instanceof MotionBackgroundDrawable) {
             MotionBackgroundDrawable motionBackgroundDrawable = (MotionBackgroundDrawable) bitmap;
             motionBackgroundDrawable.setParentView(backgroundView);
+            motionBackgroundDrawable.setOnStaticChangedListener(staticChangedListener);
+            motionBackgroundDrawable.setGiftView(giftView);
         }
         if (attached && backgroundDrawable instanceof ChatBackgroundDrawable) {
             ((ChatBackgroundDrawable) backgroundDrawable).onDetachedFromWindow(backgroundView);
@@ -414,9 +560,24 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
             translationX = 0;
             translationY = 0;
         }
+        AndroidUtilities.runOnUIThread(staticChangedListener);
     }
 
+    private final Runnable staticChangedListener = this::checkLayerType;
+
     private void checkLayerType() {
+        if (backgroundView == null) {
+            return;
+        }
+        final boolean cache = backgroundDrawable instanceof MotionBackgroundDrawable
+            && ((MotionBackgroundDrawable) backgroundDrawable).isStatic()
+            && parallaxEffect == null
+            && oldBackgroundDrawable == null
+            && snowflakesEffect == null;
+        final int type = cache ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE;
+        if (backgroundView.getLayerType() != type) {
+            backgroundView.setLayerType(type, null);
+        }
     }
 
     public Drawable getBackgroundImage() {
@@ -696,6 +857,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         }
         blurBackgroundTask.radius = (int) ((int) (Math.max(6, Math.max(lastH, lastW) / 180) * 2.5f) * BlurSettingsBottomSheet.blurRadius);
         blurBackgroundTask.finalBitmap = finalBitmap;
+        blurBackgroundTask.generation = blurLifecycleGeneration;
         blurQueue.postRunnable(blurBackgroundTask);
     }
 
@@ -704,8 +866,12 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         int radius;
         BlurBitmap finalBitmap;
 
+        long generation;
         @Override
         public void run() {
+            final int radius = this.radius;
+            final BlurBitmap finalBitmap = this.finalBitmap;
+            final long generation = this.generation;
             long time = System.currentTimeMillis();
 
             Utilities.stackBlurBitmap(finalBitmap.topBitmap, radius);
@@ -721,12 +887,20 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
             }
 
             AndroidUtilities.runOnUIThread(() -> {
-                if (!blurIsRunning) {
+                if (!blurIsRunning || generation != blurLifecycleGeneration) {
                     if (finalBitmap != null) {
                         finalBitmap.recycle();
                     }
                     blurGeneratingTuskIsRunning = false;
+                    if (blurIsRunning) {
+                        invalidateBlur = true;
+                        startBlur();
+                    }
                     return;
+                }
+                if (blurCrossfade != null) {
+                    blurCrossfade.cancel();
+                    blurCrossfade = null;
                 }
                 prevBitmap = currentBitmap;
                 BlurBitmap oldBitmap = currentBitmap;
@@ -741,20 +915,21 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                     blurPaintBottom.setShader(bitmapShader);
                 }
 
-                if (blurCrossfade != null) {
-                    blurCrossfade.cancel();
-                }
                 blurCrossfadeProgress = 0;
                 blurCrossfade = ValueAnimator.ofFloat(0, 1f);
                 blurCrossfade.addUpdateListener(valueAnimator -> {
+                    if (blurCrossfade != valueAnimator) return;
                     blurCrossfadeProgress = (float) valueAnimator.getAnimatedValue();
                     invalidateBlurredViews();
                 });
                 blurCrossfade.addListener(new AnimatorListenerAdapter() {
                     @Override
                     public void onAnimationEnd(Animator animation) {
+                        if (blurCrossfade != animation) return;
+                        blurCrossfade = null;
                         blurCrossfadeProgress = 1f;
-                        unusedBitmaps.add(oldBitmap);
+                        if (oldBitmap != null) unusedBitmaps.add(oldBitmap);
+                        prevBitmap = null;
                         blurPaintTop2.setShader(null);
                         blurPaintBottom2.setShader(null);
                         invalidateBlurredViews();
@@ -826,6 +1001,10 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         attached = true;
+        if (backgroundDrawable instanceof MotionBackgroundDrawable) {
+            ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(staticChangedListener);
+            checkLayerType();
+        }
         if (needBlur && !blurIsRunning) {
             blurIsRunning = true;
             invalidateBlur = true;
@@ -848,6 +1027,11 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         attached = false;
+        blurIsRunning = false;
+        blurLifecycleGeneration++;
+        if (backgroundDrawable instanceof MotionBackgroundDrawable) {
+            ((MotionBackgroundDrawable) backgroundDrawable).setOnStaticChangedListener(null);
+        }
         blurPaintTop.setShader(null);
         blurPaintTop2.setShader(null);
         blurPaintBottom.setShader(null);
@@ -865,7 +1049,6 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
             }
         }
         unusedBitmaps.clear();
-        blurIsRunning = false;
 
         if (backgroundDrawable instanceof ChatBackgroundDrawable) {
             ((ChatBackgroundDrawable) backgroundDrawable).onDetachedFromWindow(backgroundView);

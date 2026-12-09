@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.utils.twidget;
 
 import android.content.Context;
@@ -15,6 +14,10 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
         void onAction(WidgetSandboxMessage message, JSONObject action);
 
         void onFailure(WidgetSandboxMessage message, String error);
+
+        default void onEngineDied(WidgetSandboxMessage message, boolean restart) {
+            if (restart) message.activate();
+        }
 
         default void onResized(WidgetSandboxMessage message) {}
 
@@ -108,7 +111,14 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
         created.setOwner(this::isCurrent);
         created.setSdk("{\"data\":" + data + ",\"context\":" + contextJson + "}");
         created.setSafeArea(safeArea);
+        created.setProcessKey(processKey);
         return created;
+    }
+
+    private long processKey;
+
+    public void setProcessKey(long key) {
+        processKey = key;
     }
 
     public void setContext(String context) {
@@ -134,6 +144,20 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
         safeArea = area;
         AndroidUtilities.runOnUIThread(() -> {
             if (isCurrent() && session != null) session.setSafeArea(safeArea);
+        });
+    }
+
+    public synchronized void setPageGeometry(float top, float bottom, float left, float right, float chromeTop, float chromeBottom, float viewportHeight) {
+        String area = String.format(java.util.Locale.US,
+                "{\"device\":{\"top\":%.2f,\"right\":%.2f,\"bottom\":%.2f,\"left\":%.2f},"
+                        + "\"content\":{\"top\":%.2f,\"right\":0,\"bottom\":%.2f,\"left\":0,\"cornerLeft\":0,\"cornerRight\":0},"
+                        + "\"viewportHeight\":%.2f}",
+                top, right, bottom, left, chromeTop, chromeBottom, viewportHeight);
+        if (area.equals(safeArea)) return;
+        safeArea = area;
+        safeAreaExact = true;
+        AndroidUtilities.runOnUIThread(() -> {
+            if (session != null) session.setSafeArea(safeArea);
         });
     }
 
@@ -190,7 +214,7 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
         active = false;
         if (session == null) return;
         WidgetSandboxSession.Frame frame = frame();
-        if (frame != null && sentPreview == null) {
+        if (frame != null && sentPreview == null && frame != snapshot) {
             snapshotLoaded = frame.loaded || session.hasLoadedFrame();
             snapshot = frame;
         }
@@ -251,6 +275,7 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
     public WidgetSandboxSession.Frame frame() {
         if (!isCurrent()) return null;
         WidgetSandboxSession.Frame live = session == null ? null : session.frame();
+        if (session != null && (snapshot != null || sentPreview != null)) session.ensureDisplayList();
         if (sentPreview != null) {
             if (!java.util.Objects.equals(sentPreview.data, data) || !java.util.Objects.equals(sentPreview.contextJson, contextJson)
                     || !java.util.Objects.equals(sentPreview.locale, locale) || !sentPreview.frame.recorded()) {
@@ -258,15 +283,14 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
             } else if (widthPx <= 0 || theme == null || safeArea == null) {
                 return live;
             } else if (!matchesSentPreview()
-                    || live != null && live.width > 0 && live.height > 0 && session.hasLoadedFrame()
-                            && live.recorded() && Math.abs(live.width - widthPx) <= 1) {
+                    || isDisplayReady(live) && Math.abs(live.width - widthPx) <= 1) {
                 sentPreview = null;
             } else {
                 return sentPreview.frame;
             }
         }
-        if (live != null && (snapshot == null || session.loaded())) return live;
-        if (snapshot != null && Math.abs(snapshot.width - widthPx) <= 1) return snapshot;
+        if (live != null && (snapshot == null || isDisplayReady(live))) return live;
+        if (snapshot != null && (Math.abs(snapshot.width - widthPx) <= 1 || isDisplayReady(snapshot))) return snapshot;
         return live != null ? live : snapshot;
     }
 
@@ -439,17 +463,15 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
         return session == null ? null : session.failure();
     }
 
+
     @Override
     public void onFrame(WidgetSandboxSession from) {
         if (!isCurrent()) return;
         if (from != session) return;
         WidgetSandboxSession.Frame live = from.frame();
         if (live == null) return;
-        if (sentPreview != null) {
-            WidgetSandboxSession.Frame preview = sentPreview.frame;
-            if (frame() == preview) return;
-        }
-        boolean shown = snapshot == null || from.loaded();
+        if (frame() != live) return;
+        boolean shown = snapshot == null || isDisplayReady(live);
         if (!shown) return;
         snapshot = null;
         frameWidthPx = live.width;
@@ -464,7 +486,7 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
     }
 
     private boolean loadedFrameNow() {
-        if (loadedFrameSession == sessions || session == null || !session.hasLoadedFrame()) return false;
+        if (loadedFrameSession == sessions || session == null || !isDisplayReady(session.frame())) return false;
         loadedFrameSession = sessions;
         if (events != null) events.onLoadedFrame(this);
         return true;
@@ -514,10 +536,36 @@ public final class WidgetSandboxMessage implements WidgetSandboxSession.Listener
     public void onDiagnostics(JSONObject diagnostics) {
         if (!isCurrent()) return;
         if (events != null) events.onDiagnostics(this, diagnostics);
-        if (session != null && (diagnostics.optBoolean("loaded") && snapshot != null || sentPreview != null))
+        if (session != null && (snapshot != null || sentPreview != null))
             onFrame(session);
         else if (loadedFrameNow() && player != null)
             player.onMessageFrame(true);
+    }
+
+    private int engineDeaths;
+    private long engineDeathsSince;
+
+    @Override
+    public void onEngineDied() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - engineDeathsSince > 60_000) {
+            engineDeathsSince = now;
+            engineDeaths = 0;
+        }
+        boolean restart = active && engineDeaths++ < 2;
+        unload();
+        if (events != null) events.onEngineDied(this, restart);
+        else if (restart) activate();
+        if (!restart) onFailure("Widget engine stopped");
+    }
+
+    @Override
+    public void onEngineEvicted() {
+        boolean restart = active && visible && !paused;
+        unload();
+        if (!restart) return;
+        if (events != null) events.onEngineDied(this, true);
+        else activate();
     }
 
     @Override

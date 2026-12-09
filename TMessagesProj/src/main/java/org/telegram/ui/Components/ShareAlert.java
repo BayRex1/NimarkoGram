@@ -135,7 +135,7 @@ import org.telegram.ui.Stories.DarkThemeResourceProvider;
 
 import org.telegram.utils.glass.GlassEngine;
 import org.telegram.utils.glass.positions.GlassPositionsArray;
-import org.telegram.utils.glass.positions.GlassPositionsMerger;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -1873,7 +1873,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
 
         glassEngine.setRoot(containerView);
         glassEngine.setGlassInvalidationListener(this::invalidateBlurCaptures);
-        glassEngine.setPositionsMerger(new GlassPositionsMerger(Float.POSITIVE_INFINITY, dp(48)));
+
         AndroidUtilities.updateViewVisibilityAnimated(gridView, true, 1f, false);
         AndroidUtilities.updateViewVisibilityAnimated(searchGridView, false, 1f, false);
 
@@ -2498,6 +2498,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
         }
 
         AlertsCreator.ensurePaidMessagesMultiConfirmation(currentAccount, paidDialogIds, messagesCount, prices -> {
+            if (!canSendSelectedMessages()) {
+                dismiss();
+                return;
+            }
             boolean hadPaid = false;
             if (sendingMessageObjects != null) {
                 List<Long> removeKeys = new ArrayList<>();
@@ -2610,6 +2614,10 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             }
             dismiss();
         });
+    }
+
+    protected boolean canSendSelectedMessages() {
+        return true;
     }
 
     protected void onSend(LongSparseArray<TLRPC.Dialog> dids, int count, TLRPC.TL_forumTopic topic, boolean showToast) {
@@ -3388,7 +3396,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                         }
                     }
 
-                    cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT u.data, u.status, u.name, u.uid FROM users as u INNER JOIN contacts as c ON u.uid = c.uid");
+                    cursor = MessagesStorage.getInstance(currentAccount).getDatabase().queryFinalized("SELECT u.data, u.status, u.name, u.uid FROM contacts as c CROSS JOIN users as u ON u.uid = c.uid");
                     while (cursor.next()) {
                         long uid = cursor.longValue(3);
                         if (dialogsResult.indexOfKey(uid) >= 0) {
@@ -4116,7 +4124,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             outlinePaint.setStrokeWidth(Math.max(2, dp(1f)));
             outlinePaint.setColor(ColorUtils.setAlphaComponent(color, 0x3F));
 
-            filterTabsView = new FilterTabsView(context, resourcesProvider) {
+            filterTabsView = new FilterTabsView(context, currentAccount, resourcesProvider) {
                 @Override
                 public boolean onInterceptTouchEvent(MotionEvent ev) {
                     getParent().requestDisallowInterceptTouchEvent(true);

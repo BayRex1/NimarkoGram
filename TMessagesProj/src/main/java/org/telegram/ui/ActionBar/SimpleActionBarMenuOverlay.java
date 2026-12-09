@@ -9,8 +9,10 @@ import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -21,6 +23,10 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.view.WindowMetrics;
 import android.view.animation.AnimationUtils;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -30,6 +36,7 @@ import androidx.annotation.Nullable;
 import androidx.core.graphics.ColorUtils;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.AnimationNotificationsLocker;
 import org.telegram.messenger.Utilities;
 import org.telegram.ui.Components.ItemOptions;
@@ -142,11 +149,17 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
     private MenuOverlayHost glassBar;
     private final java.util.WeakHashMap<MenuOverlayHost, BlurredBackgroundDrawable> glasses = new java.util.WeakHashMap<>();
     private boolean pillBelow;
+    private boolean centered;
+    private boolean menuPlaced;
+    private int menuLeft, menuTop;
     private final Paint fallbackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint anchorTintPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dimPaint = new Paint();
 
     private boolean opened;
     private boolean startFromPill;
+    private boolean pillGlass;
+    private float glassAlpha;
     private boolean trackingOutside;
     private long openedAt;
     private Runnable onClosed;
@@ -156,6 +169,22 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
     private boolean hostRegistered;
     private MenuOverlayHost.SourceGuard sourceGuard;
 
+    private final Rect viewportFrame = new Rect();
+    private final Rect viewportRootBounds = new Rect();
+    private final Rect viewportWindowBounds = new Rect();
+    private final int[] viewportLocation = new int[2];
+    private View viewportRoot;
+    private WindowInsets viewportInsets;
+    private boolean viewportWindowBoundsValid;
+    private int contentViewportTop, contentViewportBottom;
+    private ViewTreeObserver viewportObserver;
+    private final ViewTreeObserver.OnPreDrawListener viewportListener = () -> {
+        if (viewportObserver != null && content != null && (opened || this.animating)
+                && updateContentViewport(getHeight()) && !isLayoutRequested()) {
+            requestLayout();
+        }
+        return true;
+    };
     public static final class MenuSession implements View.OnAttachStateChangeListener {
         private SimpleActionBarMenuOverlay overlay;
         private View owner;
@@ -172,6 +201,11 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
 
         public boolean isShown() {
             return !closed && overlay != null && overlay.menuSession == this && (overlay.opened || overlay.animating);
+        }
+
+        public boolean isOpenForInteraction() {
+            return isShown() && overlay.opened && isCurrent()
+                    && overlay.sourceGuard != null && overlay.sourceGuard.isCurrent();
         }
 
         public void close(boolean animated) {
@@ -249,6 +283,11 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         return openCustomItemOptions(host, owner, content, onClosed, null);
     }
 
+    public MenuSession openOwned(MenuOverlayHost host, ActionBarPopupWindow.ActionBarPopupWindowLayout content,
+                                 Runnable onClosed, @Nullable MenuOverlayHost.SourceGuard request) {
+        return openCustomItemOptions(host, host == null ? null : host.getMenuHostView(), content, onClosed, request);
+    }
+
     MenuSession openCustomItemOptions(MenuOverlayHost host, View owner, ActionBarPopupWindow.ActionBarPopupWindowLayout content, Runnable onClosed, @Nullable MenuOverlayHost.SourceGuard request) {
         final MenuSession session = new MenuSession(this, onClosed);
         session.request = request;
@@ -298,6 +337,8 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             }
         }
     }
+    @Nullable private Utilities.Callback<Boolean> onShownChanged;
+    private boolean reportedShown;
 
     private long animStart;
     private float animFrom, menuW, menuH, wobble;
@@ -371,6 +412,10 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         open(host, null, content);
     }
 
+    public float getGlassAlpha() {
+        return glass == null ? 1f : glassAlpha;
+    }
+
     void open(MenuOverlayHost bar, @Nullable ActionBarMenuItem item, ActionBarPopupWindow.ActionBarPopupWindowLayout content) {
         open(bar, item, content, null);
     }
@@ -406,6 +451,8 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         this.bar = bar;
         this.item = item;
         pillBelow = bar.isMenuFromPillBelow();
+        centered = bar.isMenuCentered() || bar.isMenuCentered(item);
+        menuPlaced = false;
         if (this.content != content) {
             if (this.content != null) {
                 AndroidUtilities.removeFromParent(this.content);
@@ -448,6 +495,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         setVisibility(VISIBLE);
         opened = true;
         openedAt = SystemClock.uptimeMillis();
+        reportShown(true);
         startAnimation();
         if (!validateOpen(generation, current)) return;
         hostRegistered = true;
@@ -469,6 +517,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
                 if (menuGeneration == generation && (opened || animating)) close(true);
             });
         }
+        if (menuGeneration == generation) startWatchingViewport();
     }
 
     private boolean validateOpen(int generation, MenuOverlayHost.SourceGuard current) {
@@ -494,12 +543,35 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         finish();
     }
 
+    public void updateMenuPosition() {
+        if (bar == null || content == null || content.getParent() != this || getWidth() == 0) {
+            return;
+        }
+        onMeasure(MeasureSpec.makeMeasureSpec(getWidth(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(getHeight(), MeasureSpec.EXACTLY));
+        onLayout(false, getLeft(), getTop(), getRight(), getBottom());
+        invalidate();
+    }
+
+    public void setOnShownChanged(@Nullable Utilities.Callback<Boolean> onShownChanged) {
+        this.onShownChanged = onShownChanged;
+    }
+
+    private void reportShown(boolean shown) {
+        if (reportedShown != shown) {
+            reportedShown = shown;
+            if (onShownChanged != null) {
+                onShownChanged.run(shown);
+            }
+        }
+    }
+
     public void setOnClosed(Runnable onClosed) {
         this.onClosed = onClosed;
     }
 
     private void finish() {
         final int generation = ++menuGeneration;
+        stopWatchingViewport();
         final ActionBarMenuItem wasItem = item;
         final MenuOverlayHost wasBar = bar;
         final ActionBarPopupWindow.ActionBarPopupWindowLayout wasContent = content;
@@ -526,6 +598,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         notificationsLocker = null;
         animating = false;
         opened = false;
+        menuPlaced = false;
         if (wasItem != null) wasItem.clearOverlaySelection(this);
         if (Build.VERSION.SDK_INT >= 33) BackApi.unregister(wasBackRegistration);
         trackingOutside = false;
@@ -543,6 +616,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         if (wasItem != null) {
             wasItem.getIconView().setAlpha(1f);
         }
+        reportShown(false);
         if (wasBar != null && wasHostRegistered) {
             wasBar.setMenuOverlay(null, null);
         }
@@ -744,8 +818,8 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             menuW = f * (1f - uw * uw * (3f - 2f * uw));
             menuH = f * (1f - u * u * (3f - 2f * u));
             final float tw = t - 0.2f;
-            wobble = tw > 0 && startFromPill ? 0.07f * f * (float) Math.exp(-tw / 0.11f) * (float) Math.sin(2 * Math.PI * tw / 0.17f) : 0f;
-            if (startFromPill ? tw > 0.45f : tw >= 0) {
+            wobble = tw > 0 && pillGlass ? 0.07f * f * (float) Math.exp(-tw / 0.11f) * (float) Math.sin(2 * Math.PI * tw / 0.17f) : 0f;
+            if (pillGlass ? tw > 0.45f : tw >= 0) {
                 wobble = 0;
                 post(() -> {
                     if (menuGeneration == generation && !opened && animating) {
@@ -766,44 +840,167 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
 
     private float lastMenuH, menuHVel, lastStepTime;
 
+    private float contentProgress(float pw, float ph, float m) {
+        if (!startFromPill || bar == null || !bar.isMenuContentFadeByShape()) {
+            return m;
+        }
+        final float dw = Math.abs(endRect.width() - startRect.width()), dh = Math.abs(endRect.height() - startRect.height());
+        if (dw + dh < 1f) {
+            return m;
+        }
+        return Utilities.clamp01((dw * pw + dh * ph) / (dw + dh));
+    }
+
     private static float smooth(float from, float to, float x) {
         final float u = Utilities.clamp01((x - from) / (to - from));
         return u * u * (3f - 2f * u);
     }
 
+    private static final class ViewportApi30 {
+        static boolean getVisibleBounds(View owner, Rect out) {
+            out.setEmpty();
+            try {
+                final WindowManager manager = (WindowManager) owner.getContext().getSystemService(Context.WINDOW_SERVICE);
+                if (manager == null) return false;
+                final WindowMetrics metrics = manager.getCurrentWindowMetrics();
+                final Rect bounds = metrics.getBounds();
+                final android.graphics.Insets insets = metrics.getWindowInsets().getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                out.set(bounds.left + insets.left, bounds.top + insets.top,
+                        bounds.right - insets.right, bounds.bottom - insets.bottom);
+                return true;
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+    }
+
+    private void startWatchingViewport() {
+        stopWatchingViewport();
+        viewportObserver = getViewTreeObserver();
+        viewportObserver.addOnPreDrawListener(viewportListener);
+    }
+
+    private void stopWatchingViewport() {
+        if (viewportObserver != null && viewportObserver.isAlive()) {
+            viewportObserver.removeOnPreDrawListener(viewportListener);
+        }
+        viewportObserver = null;
+        viewportRoot = null;
+        viewportInsets = null;
+        viewportWindowBoundsValid = false;
+        viewportRootBounds.setEmpty();
+        viewportWindowBounds.setEmpty();
+    }
+
+    private boolean updateContentViewport(int height) {
+        getLocationOnScreen(viewportLocation);
+        final int screenTop = viewportLocation[1];
+        int top = 0, bottom = height;
+        getWindowVisibleDisplayFrame(viewportFrame);
+        boolean hasBounds = !viewportFrame.isEmpty();
+        if (hasBounds) {
+            top = Math.max(top, viewportFrame.top - screenTop);
+            bottom = Math.min(bottom, viewportFrame.bottom - screenTop);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            final View root = getRootView();
+            root.getLocationOnScreen(viewportLocation);
+            final WindowInsets insets = getRootWindowInsets();
+            if (viewportRoot != root || viewportRootBounds.left != viewportLocation[0]
+                    || viewportRootBounds.top != viewportLocation[1]
+                    || viewportRootBounds.width() != root.getWidth() || viewportRootBounds.height() != root.getHeight()
+                    || !(insets == viewportInsets || insets != null && insets.equals(viewportInsets))) {
+                viewportRoot = root;
+                viewportRootBounds.set(viewportLocation[0], viewportLocation[1],
+                        viewportLocation[0] + root.getWidth(), viewportLocation[1] + root.getHeight());
+                viewportInsets = insets;
+                viewportWindowBoundsValid = ViewportApi30.getVisibleBounds(this, viewportWindowBounds);
+            }
+            if (viewportWindowBoundsValid) {
+                top = Math.max(top, viewportWindowBounds.top - screenTop);
+                bottom = Math.min(bottom, viewportWindowBounds.bottom - screenTop);
+                hasBounds = true;
+            }
+        }
+        if (!hasBounds) {
+            final View root = getRootView();
+            root.getLocationOnScreen(viewportLocation);
+            top = Math.max(top, viewportLocation[1] + AndroidUtilities.statusBarHeight - screenTop);
+            bottom = Math.min(bottom, viewportLocation[1] + root.getHeight() - AndroidUtilities.navigationBarHeight - screenTop);
+        }
+        top = Math.max(0, Math.min(height, top));
+        bottom = Math.max(top, Math.min(height, bottom));
+        final boolean changed = contentViewportTop != top || contentViewportBottom != bottom;
+        contentViewportTop = top;
+        contentViewportBottom = bottom;
+        return changed;
+    }
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         final int width = MeasureSpec.getSize(widthMeasureSpec), height = MeasureSpec.getSize(heightMeasureSpec);
         setMeasuredDimension(width, height);
-        if (content != null && content.getParent() == this) {
+        if (bar != null && content != null && content.getParent() == this) {
+            updateContentViewport(height);
             computeStartRect();
-            final int maxHeight = pillBelow
-                ? (int) (startRect.bottom - AndroidUtilities.statusBarHeight - dp(16))
-                : height - getContentTop() - dp(16) - AndroidUtilities.navigationBarHeight;
-            content.measure(MeasureSpec.makeMeasureSpec(width - dp(16), MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(Math.max(dp(48), maxHeight), MeasureSpec.AT_MOST));
+            computeRoom();
+            final int maxHeight = roomBottom - roomTop;
+            final int cap = bar.getMenuMaxHeight();
+            content.measure(MeasureSpec.makeMeasureSpec(Math.max(0, width - dp(16)), MeasureSpec.AT_MOST),
+                    MeasureSpec.makeMeasureSpec(cap > 0 ? Math.min(cap, maxHeight) : maxHeight, MeasureSpec.AT_MOST));
         }
     }
 
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
-        if (content != null && content.getParent() == this) {
+        if (bar != null && content != null && content.getParent() == this) {
             computeStartRect();
             final int w = content.getMeasuredWidth(), h = content.getMeasuredHeight();
             if (pillBelow) {
-                final int l = (int) Math.max(dp(8), Math.min(getWidth() - dp(8) - w, startRect.centerX() - w / 2f));
-                final int b = (int) startRect.bottom;
+                final float x = !bar.isMenuAlignedStart() ? startRect.centerX() - w / 2f
+                    : LocaleController.isRTL ? startRect.right + dp(6) - w : startRect.left - dp(6);
+                final int l = getContentLeft(x, w);
+                final int b = getContentBottom(h);
                 content.layout(l, b - h, l + w, b);
+            } else if (centered) {
+                if (!menuPlaced) {
+                    menuPlaced = true;
+                    menuTop = getContentTop(h);
+                    menuLeft = getContentLeft(startRect.centerX() - w / 2f, w);
+                }
+                final int l = getContentLeft(menuLeft, w), t = fitContentTop(menuTop, h);
+                content.layout(l, t, l + w, t + h);
             } else {
-                final int r = (int) startRect.right, t = getContentTop();
-                final int l = Math.max(dp(8), r - w);
+                final int t = getContentTop(h), l = getContentLeft(startRect.right - w, w);
                 content.layout(l, t, l + w, t + h);
             }
         }
     }
 
-    private int getContentTop() {
+    private int getContentLeft(float requested, int width) {
+        final int margin = Math.min(dp(8), getWidth() / 2);
+        return (int) Math.max(margin, Math.min(getWidth() - margin - width, requested));
+    }
+
+    private int fitContentTop(int requested, int height) {
+        return Math.max(roomTop, Math.min(roomBottom - height, requested));
+    }
+
+    private int getContentTop(int height) {
         final int top = (int) startRect.top;
-        return Math.max(Math.min(top, 0), top - bar.getMenuRise());
+        return fitContentTop(Math.max(Math.min(top, 0), top - bar.getMenuRise()), height);
+    }
+
+    private int getContentBottom(int height) {
+        final int bottom = (int) startRect.bottom + (bar.isMenuAlignedStart() ? dp(6) : 0) + bar.getMenuExtraBelow();
+        return Math.max(roomTop + height, Math.min(roomBottom, bottom));
+    }
+
+    private int roomTop, roomBottom;
+
+    private void computeRoom() {
+        roomTop = Math.min(contentViewportBottom, contentViewportTop + dp(8));
+        roomBottom = Math.max(roomTop, contentViewportBottom - dp(16));
     }
 
     private void computeStartRect() {
@@ -811,6 +1008,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             return;
         }
         startFromPill = bar.getMenuItemGlassRect(item, startRect);
+        pillGlass = startFromPill && bar.hasGlassUnderMenu(item);
         computeOffset(bar.getMenuHostView());
         startRect.offset(offset[0], offset[1]);
     }
@@ -857,13 +1055,25 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         shapeRadii[4] = shapeRadii[5] = shapeRadii[6] = shapeRadii[7] = radius;
         bulgedRect.set(shapeRect.left, shapeRect.top - bulge, shapeRect.right, shapeRect.bottom);
 
-        dimPaint.setAlpha((int) (0x1A * m));
+        dimPaint.setAlpha((int) ((bar != null && bar.getMenuDimAlpha() >= 0 ? bar.getMenuDimAlpha() : 0x1A) * m));
         canvas.drawRect(0, 0, getWidth(), getHeight(), dimPaint);
 
         final int p = dp(6);
-        final float glassAlpha = startFromPill ? 1f : Utilities.clamp01(m / 0.25f);
-        glassColorsFactor = startFromPill || bar.interpolateMenuColors() ? Utilities.clamp01(m) : 1f;
+        final boolean keepsUnder = pillGlass && bar.hasButtonGlass() && bar.keepsButtonGlassUnderMenu();
+        float glassAlpha = pillGlass && bar.hasButtonGlass() && !keepsUnder ? 1f : Utilities.clamp01(m / 0.25f);
+        final float wasGlassAlpha = this.glassAlpha;
+        final boolean waitsForGlass = keepsUnder && glass != null && !glass.hasDisplayList();
+        if (waitsForGlass) {
+            glassAlpha = glassAlpha > 0 ? 1.5f / 255f : 0f;
+            this.glassAlpha = 0f;
+        } else {
+            this.glassAlpha = glassAlpha;
+        }
+        if (this.glassAlpha != wasGlassAlpha) {
+            bar.getMenuHostView().invalidate();
+        }
         if (glass != null) {
+            glassColorsFactor = pillGlass || bar.interpolateMenuColors() ? Utilities.clamp01(m) : 1f;
             bar.setMenuGlassFrostedProgress(glassColorsFactor);
             glass.updateColors();
             glass.setStrokeWidth(
@@ -886,7 +1096,19 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             canvas.drawPath(clipPath, fallbackPaint);
         }
 
-        final float ia = 1f - Utilities.clamp01(m / (opened ? 0.3f : 0.7f));
+        final int anchorTint = startFromPill ? bar.getMenuAnchorTint() : 0;
+        if (anchorTint != 0 && m < 1f) {
+            anchorTintPaint.setColor(anchorTint);
+            anchorTintPaint.setAlpha((int) (Color.alpha(anchorTint) * (1f - m)));
+            clipPath.rewind();
+            clipPath.addRoundRect(bulgedRect, shapeRadii, Path.Direction.CW);
+            canvas.drawPath(clipPath, anchorTintPaint);
+        }
+
+        final float cm = contentProgress(pw, ph, m);
+        final boolean textPill = startFromPill && bar.isMenuContentFadeByShape();
+        final float fadeEnd = textPill ? 0.5f : 0.3f;
+        final float ia = 1f - Utilities.clamp01(cm / (opened ? fadeEnd : textPill ? 0.45f : 0.7f));
         if (ia > 0.004f && bar.hasUnclippedMenuIconSource() && bar.getMenuIconSourceBounds(tmpRect)) {
             computeOffset(bar.getMenuHostView());
             tmpRect.offset(offset[0], offset[1]);
@@ -897,7 +1119,6 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             bar.drawUnclippedMenuIconSource(canvas);
             canvas.restore();
         }
-
         canvas.save();
         clipPath.rewind();
         clipPath.addRoundRect(bulgedRect, shapeRadii, Path.Direction.CW);
@@ -914,7 +1135,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
             canvas.restore();
         } else if (ia > 0.004f && icon != null) {
             computeViewRect(icon, tmpRect);
-            final float s = 1f - 0.15f * Utilities.clamp01(m / 0.3f);
+            final float s = 1f - 0.15f * Utilities.clamp01(cm / fadeEnd);
             saveFaded(canvas, tmpRect.left, tmpRect.top, tmpRect.right, tmpRect.bottom, ia);
             canvas.scale(s * (1f + wobble * 0.5f), s * (1f - wobble), tmpRect.centerX(), tmpRect.centerY());
             canvas.translate(tmpRect.left, tmpRect.top);
@@ -924,7 +1145,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
 
         final float ca = pillBelow
             ? (opened ? smooth(0.15f, 0.6f, m) : smooth(0.6f, 1f, m))
-            : (opened ? smooth(0.25f, 0.75f, m) : smooth(0.5f, 0.95f, m));
+            : (opened ? (textPill ? smooth(0.4f, 0.85f, cm) : smooth(0.25f, 0.75f, cm)) : smooth(0.5f, 0.95f, cm));
         if (ca > 0.004f && pillBelow) {
             float tx = shapeRect.centerX() - endRect.centerX(), ty = shapeRect.top - endRect.top;
             if (Math.abs(menuHVel) < 0.6f) {
@@ -938,14 +1159,19 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
         } else if (ca > 0.004f) {
             final float cs = Math.max(0.3f, shapeRect.width() / Math.max(1f, endRect.width()));
             saveFaded(canvas, shapeRect.left, shapeRect.top, shapeRect.right, shapeRect.bottom, ca);
+            if (centered) {
+                canvas.translate(shapeRect.centerX() - endRect.centerX(), shapeRect.top - endRect.top);
+                canvas.scale(cs, cs, endRect.centerX(), endRect.top);
+            } else {
             canvas.translate(shapeRect.right - endRect.right, shapeRect.top - endRect.top);
             canvas.scale(cs, cs, endRect.right, endRect.top);
+            }
             super.dispatchDraw(canvas);
             canvas.restore();
         }
         canvas.restore();
 
-        if (animating) {
+        if (animating || waitsForGlass && opened) {
             invalidate();
         }
     }
@@ -1021,6 +1247,7 @@ public class SimpleActionBarMenuOverlay extends FrameLayout {
 
     @Override
     protected void onDetachedFromWindow() {
+        stopWatchingViewport();
         if (opened || animating || bar != null || content != null) {
             finish();
         }

@@ -1,3 +1,4 @@
+/* Modifications Copyright (C) 2026 Ettacent */
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -18,12 +19,15 @@ import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.datasource.TransferListener;
 
+import org.telegram.messenger.FileLoader;
+
 @OptIn(markerClass = UnstableApi.class)
 public final class ExtendedDefaultDataSourceFactory implements DataSource.Factory {
 
     private final Context context;
     private final TransferListener listener;
     private final DataSource.Factory baseDataSourceFactory;
+    private final FileLoader.PlayerStreamScope playerStreamScope;
 
     /**
      * @param context A context.
@@ -40,10 +44,15 @@ public final class ExtendedDefaultDataSourceFactory implements DataSource.Factor
      */
     public ExtendedDefaultDataSourceFactory(Context context, String userAgent,
                                     TransferListener listener) {
+        this(context, userAgent, listener, null);
+    }
+
+    public ExtendedDefaultDataSourceFactory(Context context, String userAgent,
+                                    TransferListener listener, FileLoader.PlayerStreamScope playerStreamScope) {
         this(context, listener, new DefaultHttpDataSource.Factory()
                 .setUserAgent(userAgent)
                 .setTransferListener(listener)
-                .setAllowCrossProtocolRedirects(true));
+                .setAllowCrossProtocolRedirects(true), playerStreamScope);
     }
 
     /**
@@ -55,20 +64,28 @@ public final class ExtendedDefaultDataSourceFactory implements DataSource.Factor
      */
     public ExtendedDefaultDataSourceFactory(Context context, TransferListener listener,
                                     DataSource.Factory baseDataSourceFactory) {
+        this(context, listener, baseDataSourceFactory, null);
+    }
+
+    public ExtendedDefaultDataSourceFactory(Context context, TransferListener listener,
+                                    DataSource.Factory baseDataSourceFactory, FileLoader.PlayerStreamScope playerStreamScope) {
         this.context = context.getApplicationContext();
         this.listener = listener;
         this.baseDataSourceFactory = baseDataSourceFactory;
+        this.playerStreamScope = playerStreamScope;
     }
 
     private final LongSparseArray<Uri> mtprotoUris = new LongSparseArray<>();
 
     @Override
     public ExtendedDefaultDataSource createDataSource() {
-        return new ExtendedDefaultDataSource(context, listener, baseDataSourceFactory.createDataSource(), mtprotoUris);
+        return new ExtendedDefaultDataSource(context, listener, baseDataSourceFactory.createDataSource(), mtprotoUris, playerStreamScope);
     }
 
     public void putDocumentUri(long docId, Uri uri) {
-        mtprotoUris.put(docId, uri);
+        synchronized (mtprotoUris) {
+            mtprotoUris.put(docId, uri);
+        }
     }
 
 }

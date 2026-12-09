@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.ui.Components.Premium;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
@@ -880,7 +879,7 @@ public class PremiumFeatureBottomSheet extends BottomSheet implements Notificati
         } else if (featureData.type == PremiumPreviewFragment.PREMIUM_FEATURE_APPLICATION_ICONS) {
             return new PremiumAppIconsPreviewView(context, resourcesProvider);
         }
-        return new VideoScreenPreview(context, svgIcon, currentAccount, featureData.type, resourcesProvider);
+        return new VideoScreenPreview(context, svgIcon, currentAccount, featureData, resourcesProvider);
     }
 
     @Override

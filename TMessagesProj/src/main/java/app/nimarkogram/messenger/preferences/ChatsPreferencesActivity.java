@@ -1,13 +1,5 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/**
- * This is the source code of Nimarko for Android.
- * It is licensed under GNU GPL v. 2 or later.
- * You should have received a copy of the license in this archive (see LICENSE).
- * Please, be respectful and credit the original author if you use this code.
- *
- * Copyright github.com/arsLan4k1390, 2022-2026.
- */
 
 package app.nimarkogram.messenger.preferences;
 
@@ -610,7 +602,8 @@ public class ChatsPreferencesActivity extends UniversalPreferencesActivity {
         status.append(' ').append("\"").append(getString(R.string.SavedMessages)).append("\".");
 
         if (chatId == getUserConfig().clientUserId) {
-            userCell.setData("saved_cg", getString(R.string.SavedMessages), "", 0);
+            userCell.setSelfAsSavedMessages(true);
+            userCell.setData(getUserConfig().getCurrentUser(), getString(R.string.SavedMessages), "", 0);
         } else if (chat != null) {
             userCell.setData(chat, chat.title, status, 0);
         } else {

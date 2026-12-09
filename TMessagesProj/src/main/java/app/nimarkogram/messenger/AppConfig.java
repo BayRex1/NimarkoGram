@@ -5,7 +5,7 @@ package app.nimarkogram.messenger;
 import android.media.MediaRecorder;
 import android.os.Build;
 import app.nimarkogram.messenger.chats.filters.MessagesFilterHelper;
-import app.nimarkogram.messenger.plugins.utils.PluginCrashReports;
+import app.nimarkogram.messenger.distribution.ClientPlugins;
 import app.nimarkogram.messenger.security.AppBiometricPrompt;
 import app.nimarkogram.messenger.textanim.TextAnim;
 import app.nimarkogram.messenger.utils.LockedChats;
@@ -19,6 +19,7 @@ import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.ui.LaunchActivity;
 import org.telegram.ui.PhotoViewer;
+
 import android.content.SharedPreferences;
 
 import com.google.gson.Gson;
@@ -154,13 +155,17 @@ public final class AppConfig {
     }
 
     private static int getIntSafe(String key, int def) {
+        return getIntSafe(key, def, def);
+    }
+
+    private static int getIntSafe(String key, int def, int legacyTrueValue) {
         try {
             return getPreferences().getInt(key, def);
         } catch (ClassCastException oldType) {
             int migrated = def;
             try {
                 boolean legacy = getPreferences().getBoolean(key, false);
-                migrated = legacy ? def : 0;
+                migrated = legacy ? legacyTrueValue : 0;
             } catch (Throwable ignored) {}
             try {
                 getEditor().remove(key).putInt(key, migrated).apply();
@@ -188,13 +193,13 @@ public final class AppConfig {
     public static volatile boolean pluginsSafeMode = getPreferences().getBoolean("pluginsSafeMode", false);
     public static void togglePluginsSafeMode() {
         if (!pluginsSafeMode) {
-            PluginCrashReports.setSafeModeReason("manual");
+            ClientPlugins.setSafeModeReason("manual");
         }
         setPluginsSafeMode(!pluginsSafeMode);
     }
     public static void setPluginsSafeMode(boolean v) {
         pluginsSafeMode = v;
-        if (!v) PluginCrashReports.setSafeModeReason(null);
+        if (!v) ClientPlugins.setSafeModeReason(null);
         getEditor().putBoolean("pluginsSafeMode", v).commit();
         try {
             FileLog.d("nimarko: setPluginsSafeMode = " + v);
@@ -549,7 +554,7 @@ public final class AppConfig {
     public static final int ICON_REPLACE_MD3 = 2;           // Material Design 3 (mono SVG) — unused
     public static final int ICON_REPLACE_LIQUID_GLASS = 3;  // Liquid Glass (mono SVG)
     public static final int ICON_REPLACE_PLUMPY = 4;        // Plumpy (colourful PNG)
-    public static volatile int iconReplacement = getIntSafe("iconReplacement", ICON_REPLACE_SOLAR);
+    public static volatile int iconReplacement = getIntSafe("iconReplacement", ICON_REPLACE_NONE, ICON_REPLACE_SOLAR);
     public static void setIconReplacement(int v) { iconReplacement = v; getEditor().putInt("iconReplacement", v).apply(); }
 
     public static boolean tabsHideAllChats = getPreferences().getBoolean("tabsHideAllChats", false);
@@ -656,13 +661,20 @@ public final class AppConfig {
     public static void toggleMainTabsForceOpenChats() { mainTabsForceOpenChats = !mainTabsForceOpenChats; getEditor().putBoolean("mainTabsForceOpenChats", mainTabsForceOpenChats).apply(); }
 
     public static volatile String mainTabsOrder = getPreferences().getString("mainTabsOrder", null);
-    public static synchronized void setMainTabsOrder(String v) {
-        mainTabsOrder = v;
-        if (v == null) {
-            getEditor().remove("mainTabsOrder").apply();
-        } else {
-            getEditor().putString("mainTabsOrder", v).apply();
-        }
+    public static volatile boolean channelFeedEnabled = getPreferences().getBoolean("channelFeedEnabled",
+            mainTabsOrder != null && java.util.Arrays.asList(mainTabsOrder.split(",")).contains("FEED"));
+
+    public static synchronized void setMainTabsOrder(String order) {
+        setMainTabsOrderAndFeed(order, channelFeedEnabled);
+    }
+
+    public static synchronized void setMainTabsOrderAndFeed(String order, boolean feedEnabled) {
+        android.content.SharedPreferences.Editor editor = getEditor().putBoolean("channelFeedEnabled", feedEnabled);
+        if (order == null) editor.remove("mainTabsOrder");
+        else editor.putString("mainTabsOrder", order);
+        channelFeedEnabled = feedEnabled;
+        mainTabsOrder = order;
+        editor.apply();
     }
 
     public static String mainTabsCustomTitles = getPreferences().getString("mainTabsCustomTitles", null);
@@ -994,6 +1006,7 @@ public final class AppConfig {
 
     public static boolean roundVideoTapFocus = getPreferences().getBoolean("roundVideoTapFocus", false);
     public static void toggleRoundVideoTapFocus() { roundVideoTapFocus = !roundVideoTapFocus; getEditor().putBoolean("roundVideoTapFocus", roundVideoTapFocus).apply(); }
+
     public static boolean cameraNoiseReduction = getPreferences().getBoolean("cameraNoiseReduction", true);
     public static void toggleCameraNoiseReduction() { cameraNoiseReduction = !cameraNoiseReduction; getEditor().putBoolean("cameraNoiseReduction", cameraNoiseReduction).apply(); }
 
@@ -1009,7 +1022,6 @@ public final class AppConfig {
     public static int videoMessagesCamera = getIntSafe("videoMessagesCamera", rearCam ? 1 : 0);
     public static void setVideoMessagesCamera(int v) { videoMessagesCamera = v; getEditor().putInt("videoMessagesCamera", v).apply(); }
 
-    public static boolean pendingRoundFront = true;
 
     public static boolean startFromUltraWideCam = getPreferences().getBoolean("startFromUltraWideCam", true);
     public static void toggleStartFromUltraWideCam() { startFromUltraWideCam = !startFromUltraWideCam; getEditor().putBoolean("startFromUltraWideCam", startFromUltraWideCam).apply(); }
@@ -1250,6 +1262,7 @@ public final class AppConfig {
         disableVoiceMessagesAutoNext = !disableVoiceMessagesAutoNext;
         getEditor().putBoolean("disableVoiceMessagesAutoNext", disableVoiceMessagesAutoNext).apply();
     }
+
     public static boolean disableReactionAnim = getPreferences().getBoolean("disableReactionAnim", false);
     public static void toggleDisableReactionAnim() { disableReactionAnim = !disableReactionAnim; getEditor().putBoolean("disableReactionAnim", disableReactionAnim).apply(); }
 
@@ -1450,10 +1463,10 @@ public final class AppConfig {
     public static boolean showSaveToGallery = getPreferences().getBoolean("showSaveToGallery", true);
     public static void toggleShowSaveToGallery() { showSaveToGallery = !showSaveToGallery; getEditor().putBoolean("showSaveToGallery", showSaveToGallery).apply(); }
 
-    public static boolean showCopyPhoto = getPreferences().getBoolean("showCopyPhoto", true);
+    public static boolean showCopyPhoto = getPreferences().getBoolean("showCopyPhoto", false);
     public static void toggleShowCopyPhoto() { showCopyPhoto = !showCopyPhoto; getEditor().putBoolean("showCopyPhoto", showCopyPhoto).apply(); }
 
-    public static boolean showCopyPhotoAsSticker = getPreferences().getBoolean("showCopyPhotoAsSticker", true);
+    public static boolean showCopyPhotoAsSticker = getPreferences().getBoolean("showCopyPhotoAsSticker", false);
     public static void toggleShowCopyPhotoAsSticker() { showCopyPhotoAsSticker = !showCopyPhotoAsSticker; getEditor().putBoolean("showCopyPhotoAsSticker", showCopyPhotoAsSticker).apply(); }
 
     public static boolean showSaveToDownloads = getPreferences().getBoolean("showSaveToDownloads", true);
@@ -1462,7 +1475,7 @@ public final class AppConfig {
     public static boolean showShare = getPreferences().getBoolean("showShare", true);
     public static void toggleShowShare() { showShare = !showShare; getEditor().putBoolean("showShare", showShare).apply(); }
 
-    public static boolean showClearFromCache = getPreferences().getBoolean("showClearFromCache", true);
+    public static boolean showClearFromCache = getPreferences().getBoolean("showClearFromCache", false);
     public static void toggleShowClearFromCache() { showClearFromCache = !showClearFromCache; getEditor().putBoolean("showClearFromCache", showClearFromCache).apply(); }
 
     public static boolean showForward = getPreferences().getBoolean("showForward", false);
@@ -2057,7 +2070,6 @@ public final class AppConfig {
 
     public static boolean forceBlur = getPreferences().getBoolean("forceBlur", false);
     public static boolean enhancedGlassBlur = getPreferences().getBoolean("enhancedGlassBlur", false);
-
     public static boolean motionBlur = getPreferences().getBoolean("motionBlur", false);
 
     public static void toggleMotionBlur() {
@@ -2065,6 +2077,7 @@ public final class AppConfig {
         getEditor().putBoolean("motionBlur", motionBlur).apply();
         AppMotionBlur.onSettingsChanged();
     }
+
     public static void toggleEnhancedGlassBlur() {
         enhancedGlassBlur = !enhancedGlassBlur;
         getEditor().putBoolean("enhancedGlassBlur", enhancedGlassBlur).apply();

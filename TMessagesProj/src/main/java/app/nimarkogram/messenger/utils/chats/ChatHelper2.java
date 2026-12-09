@@ -1,23 +1,11 @@
 
+
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/**
- * This is the source code of Cherrygram for Android.
- * It is licensed under GNU GPL v. 2 or later.
- * You should have received a copy of the license in this archive (see LICENSE).
- * Please, be respectful and credit the original author if you use this code.
- *
- * Copyright github.com/arsLan4k1390, 2022-2026.
- *
- * NG port: ChatsHelper2.kt (Kotlin object) -> NimarkoChatHelper2.java (Java static utility).
- * Per-method porting notes are at each method site below. CG-only branches that depend on
- * Gemini AI / JsonBottomSheet / CG-trusted-IDs / Uzbekistan banking are intentionally
- * dropped — these are tracked as "skipped" in the rebase plan.
- * GPL-2.0 same-license relicensing approved (user owns both repos).
- */
 
 package app.nimarkogram.messenger.utils.chats;
 
+import static org.telegram.messenger.LocaleController.formatString;
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.os.Build;
@@ -62,7 +50,7 @@ import app.nimarkogram.messenger.AppResourcesHelper;
 import app.nimarkogram.messenger.preferences.helpers.PopupHelper;
 import app.nimarkogram.messenger.security.AppBiometricPrompt;
 import app.nimarkogram.messenger.ui.JsonBottomSheet;
-import app.nimarkogram.messenger.utils.CGCompat;
+import app.nimarkogram.messenger.utils.BiometricAccessGuard;
 import app.nimarkogram.messenger.utils.ProfileActivityHelper;
 import app.nimarkogram.messenger.utils.ResourcesUtils;
 
@@ -82,7 +70,7 @@ public final class ChatHelper2 {
             return;
         }
         boolean gateChat = AppConfig.askBiometricsToOpenChat
-                && CGCompat.isChatLocked(fragment.getCurrentAccount(), targetDialogId);
+                && BiometricAccessGuard.isChatLocked(fragment.getCurrentAccount(), targetDialogId);
         boolean gateSavedMessages = ChatsPasswordHelper.isSavedMessagesProtected(
                 fragment.getCurrentAccount(), targetDialogId);
         boolean gateEnc = AppConfig.askBiometricsToOpenEncrypted && encrypted;
@@ -265,11 +253,7 @@ public final class ChatHelper2 {
             args.putInt("dialogsType", DialogsActivity.DIALOGS_TYPE_FORWARD);
             args.putBoolean("quote", true);
             args.putBoolean("reply_to", true);
-            final long author = DialogObject.getPeerDialogId(selectedObject.getFromPeer());
-            long clientId = UserConfig.getInstance(chatActivity.getCurrentAccount()).getClientUserId();
-            if (author != 0 && author != chatActivity.getDialogId() && author != clientId && author > 0) {
-                args.putLong("reply_to_author", author);
-            }
+            chatActivity.putReplyToArgs(args, selectedObject);
             args.putInt("messagesCount", 1);
             args.putBoolean("canSelectTopics", true);
             DialogsActivity fragment = new DialogsActivity(args);
@@ -531,7 +515,9 @@ public final class ChatHelper2 {
     }
 
     public static void showSearchMessageFilterSelector(ChatActivity chatActivity) {
-        if (chatActivity == null || chatActivity.getContext() == null) return;
+        if (chatActivity == null) return;
+        final var apply = chatActivity.captureSearchMediaFilterChoice();
+        if (apply == null) return;
 
         ArrayList<String> labels = new ArrayList<>();
         ArrayList<Integer> values = new ArrayList<>();
@@ -556,10 +542,7 @@ public final class ChatHelper2 {
                 getString(R.string.NM_CH_SearchFilter),
                 labels.toArray(new CharSequence[0]),
                 currentIndex,
-                i -> {
-                    AppConfig.setMessagesSearchFilter(values.get(i));
-                    chatActivity.openSearchWithText(null);
-                }
+                i -> apply.accept(values.get(i))
         );
     }
 
@@ -570,7 +553,7 @@ public final class ChatHelper2 {
                 .addIf(
                         !(messageObject.messageOwner instanceof TLRPC.TL_messageService),
                         R.drawable.msg_info,
-                        sa.isJacksonSupportedAndEnabled() ? "Switch to GSON" : "Switch to Jackson",
+                        formatString(R.string.NM_JsonSwitchParser, sa.isJacksonSupportedAndEnabled() ? "Gson" : "Jackson"),
                         () -> {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 AppConfig.toggleJacksonJSON_Provider();
@@ -578,31 +561,33 @@ public final class ChatHelper2 {
                                 JsonBottomSheet.showAlert(sa.getContext(), sa.resourcesProvider, sa.fragment, messageObject, null);
                             } else {
                                 BulletinFactory.of(sa.getContainer(), sa.resourcesProvider)
-                                        .createSimpleBulletin(R.raw.error, "Jackson library is supported on Android 8 and newer.")
+                                        .createSimpleBulletin(R.raw.error, getString(R.string.NM_JsonJacksonRequiresAndroid))
                                         .show();
                             }
                         }
                 )
                 .add(
                         R.drawable.msg_calendar2,
-                        "Date: " + ResourcesUtils.createDateAndTimeForJSON((long) messageObject.messageOwner.date),
+                        formatString(R.string.NM_JsonDateValue, ResourcesUtils.createDateAndTimeForJSON(messageObject.messageOwner.date)),
                         () -> {
                             AndroidUtilities.addToClipboard(ResourcesUtils.createDateAndTimeForJSON((long) messageObject.messageOwner.date));
                             BulletinFactory.of(sa.getContainer(), sa.resourcesProvider)
                                     .createCopyBulletin(getString(R.string.TextCopied))
                                     .show();
                         }
-                );
+                ).makeMultiline(false);
 
-        final CharSequence fwdDateLabel;
+        final CharSequence mediaDateLabel;
         if (messageObject.messageOwner.media != null && messageObject.messageOwner.media.document != null) {
-            fwdDateLabel = "Date: ➥ " + ResourcesUtils.createDateAndTimeForJSON((long) messageObject.messageOwner.media.document.date);
+            mediaDateLabel = formatString(R.string.NM_JsonMediaDateValue,
+                    ResourcesUtils.createDateAndTimeForJSON(messageObject.messageOwner.media.document.date));
         } else if (messageObject.messageOwner.media != null && messageObject.messageOwner.media.photo != null) {
-            fwdDateLabel = "Date: ➥ " + ResourcesUtils.createDateAndTimeForJSON((long) messageObject.messageOwner.media.photo.date);
+            mediaDateLabel = formatString(R.string.NM_JsonMediaDateValue,
+                    ResourcesUtils.createDateAndTimeForJSON(messageObject.messageOwner.media.photo.date));
         } else {
-            fwdDateLabel = "Message is not forwarded.";
+            mediaDateLabel = getString(R.string.NM_JsonMediaDateUnavailable);
         }
-        opts.add(R.drawable.msg_calendar2, fwdDateLabel, () -> {
+        opts.add(R.drawable.msg_calendar2, mediaDateLabel, () -> {
             String textToCopy = "";
             if (messageObject.messageOwner.media != null && messageObject.messageOwner.media.document != null) {
                 textToCopy = ResourcesUtils.createDateAndTimeForJSON((long) messageObject.messageOwner.media.document.date);
@@ -615,17 +600,17 @@ public final class ChatHelper2 {
                         .createCopyBulletin(getString(R.string.TextCopied))
                         .show();
             }
-        });
+        }).makeMultiline(false);
 
         final CharSequence dcLabel;
         if (messageObject.messageOwner.media != null && messageObject.messageOwner.media.document != null) {
-            dcLabel = "DC: " + messageObject.messageOwner.media.document.dc_id;
+            dcLabel = formatString(R.string.NM_JsonMediaDcValue, messageObject.messageOwner.media.document.dc_id);
         } else if (messageObject.messageOwner.media != null && messageObject.messageOwner.media.photo != null) {
-            dcLabel = "DC: " + messageObject.messageOwner.media.photo.dc_id;
+            dcLabel = formatString(R.string.NM_JsonMediaDcValue, messageObject.messageOwner.media.photo.dc_id);
         } else {
-            dcLabel = "DC: Available only for media.";
+            dcLabel = getString(R.string.NM_JsonMediaDcUnavailable);
         }
-        opts.add(R.drawable.msg_info, dcLabel, () -> {                         });
+        opts.add(R.drawable.msg_info, dcLabel, () -> {}).makeMultiline(false);
 
         String restrictions = ProfileActivityHelper.getRestrictionReasons(messageObject.messageOwner.restriction_reason);
         if (restrictions != null && !restrictions.isEmpty()) {

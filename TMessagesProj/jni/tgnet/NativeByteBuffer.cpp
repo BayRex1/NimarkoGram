@@ -18,25 +18,57 @@
 
 static int buffersCount = 0;
 
+#ifdef ANDROID
+namespace {
+[[noreturn]] void failJavaByteBuffer(const char *reason) {
+    if (LOGS_ENABLED) DEBUG_E("%s", reason);
+    exit(1);
+}
+
+JNIEnv *requireJavaByteBufferEnv() {
+    JNIEnv *env = nullptr;
+    if (javaVm == nullptr ||
+            javaVm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK ||
+            env == nullptr) {
+        failJavaByteBuffer("can't get NativeByteBuffer jnienv");
+    }
+    return env;
+}
+
+jobject retainJavaByteBuffer(JNIEnv *env, jobject localRef) {
+    if (localRef == nullptr || env->ExceptionCheck()) {
+        env->DeleteLocalRef(localRef);
+        failJavaByteBuffer("can't create NativeByteBuffer Java view");
+    }
+    const jobject globalRef = env->NewGlobalRef(localRef);
+    env->DeleteLocalRef(localRef);
+    if (globalRef == nullptr || env->ExceptionCheck()) {
+        env->DeleteGlobalRef(globalRef);
+        failJavaByteBuffer("can't retain NativeByteBuffer Java view");
+    }
+    return globalRef;
+}
+}
+#endif
+
 NativeByteBuffer::NativeByteBuffer(uint32_t size) {
 #ifdef ANDROID
     if (jclass_ByteBuffer != nullptr) {
-        JNIEnv *env = 0;
-        if (javaVm->GetEnv((void **) &env, JNI_VERSION_1_6) != JNI_OK) {
-            if (LOGS_ENABLED) DEBUG_E("can't get jnienv");
-            exit(1);
+        JNIEnv *env = requireJavaByteBufferEnv();
+        if (env->ExceptionCheck()) {
+            failJavaByteBuffer("pending JNI exception before NativeByteBuffer allocation");
         }
-        javaByteBuffer = env->CallStaticObjectMethod(jclass_ByteBuffer, jclass_ByteBuffer_allocateDirect, size);
-        if (javaByteBuffer == nullptr) {
-            if (LOGS_ENABLED) DEBUG_E("can't create javaByteBuffer");
-            exit(1);
+        const jobject localRef = env->CallStaticObjectMethod(
+                jclass_ByteBuffer, jclass_ByteBuffer_allocateDirect, static_cast<jint>(size));
+        const jobject globalRef = retainJavaByteBuffer(env, localRef);
+        buffer = static_cast<uint8_t *>(env->GetDirectBufferAddress(globalRef));
+        if (buffer == nullptr || env->ExceptionCheck()) {
+            env->DeleteGlobalRef(globalRef);
+            failJavaByteBuffer("can't get NativeByteBuffer Java view address");
         }
-        DEBUG_REF("nativebytebuffer");
-        jobject globalRef = env->NewGlobalRef(javaByteBuffer);
-        env->DeleteLocalRef(javaByteBuffer);
-        javaByteBuffer = globalRef;
-        buffer = (uint8_t *) env->GetDirectBufferAddress(javaByteBuffer);
         bufferOwner = false;
+        javaAllocation = globalRef;
+        DEBUG_REF("nativebytebuffer");
     } else {
 #endif
         buffer = new uint8_t[size];
@@ -64,15 +96,11 @@ NativeByteBuffer::NativeByteBuffer(uint8_t *buff, uint32_t length) {
 
 NativeByteBuffer::~NativeByteBuffer() {
 #ifdef ANDROID
-    if (javaByteBuffer != nullptr) {
-        JNIEnv *env = 0;
-        if (javaVm->GetEnv((void **) &env, JNI_VERSION_1_6) != JNI_OK) {
-		    if (LOGS_ENABLED) DEBUG_E("can't get jnienv");
-            exit(1);
-	    }
+    if (javaAllocation != nullptr) {
+        JNIEnv *env = requireJavaByteBufferEnv();
         DEBUG_DELREF("nativebytebuffer");
-        env->DeleteGlobalRef(javaByteBuffer);
-        javaByteBuffer = nullptr;
+        env->DeleteGlobalRef(javaAllocation);
+        javaAllocation = nullptr;
     }
 #endif
     if (bufferOwner && !sliced && buffer != nullptr) {
@@ -110,6 +138,20 @@ void NativeByteBuffer::clearCapacity() {
         return;
     }
     _capacity = 0;
+    writeError = false;
+}
+
+bool NativeByteBuffer::hasWriteError() const {
+    return writeError;
+}
+
+void NativeByteBuffer::setWriteError() {
+    writeError = true;
+}
+
+void NativeByteBuffer::addCalculatedSize(uint32_t length) {
+    if (length > UINT32_MAX - _capacity) writeError = true;
+    _capacity += length;
 }
 
 void NativeByteBuffer::limit(uint32_t limit) {
@@ -130,6 +172,7 @@ void NativeByteBuffer::flip() {
 void NativeByteBuffer::clear() {
     _position = 0;
     _limit = _capacity;
+    writeError = false;
 }
 
 uint8_t *NativeByteBuffer::bytes() {
@@ -138,6 +181,7 @@ uint8_t *NativeByteBuffer::bytes() {
 
 void NativeByteBuffer::rewind() {
     _position = 0;
+    writeError = false;
 }
 
 void NativeByteBuffer::compact() {
@@ -160,13 +204,14 @@ void NativeByteBuffer::skip(uint32_t length) {
         }
         _position += length;
     } else {
-        _capacity += length;
+        addCalculatedSize(length);
     }
 }
 
 void NativeByteBuffer::writeInt32(int32_t x, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + 4 > _limit) {
+        if (4 > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -178,13 +223,14 @@ void NativeByteBuffer::writeInt32(int32_t x, bool *error) {
         buffer[_position++] = (uint8_t) (x >> 16);
         buffer[_position++] = (uint8_t) (x >> 24);
     } else {
-        _capacity += 4;
+        addCalculatedSize(4);
     }
 }
 
 void NativeByteBuffer::writeInt64(int64_t x, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + 8 > _limit) {
+        if (8 > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -200,7 +246,7 @@ void NativeByteBuffer::writeInt64(int64_t x, bool *error) {
         buffer[_position++] = (uint8_t) (x >> 48);
         buffer[_position++] = (uint8_t) (x >> 56);
     } else {
-        _capacity += 8;
+        addCalculatedSize(8);
     }
 }
 
@@ -212,13 +258,14 @@ void NativeByteBuffer::writeBool(bool value, bool *error) {
             writeInt32(0xbc799737, error);
         }
     } else {
-        _capacity += 4;
+        addCalculatedSize(4);
     }
 }
 
 void NativeByteBuffer::writeBytes(uint8_t *b, uint32_t length, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + length > _limit) {
+        if (length > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -227,13 +274,14 @@ void NativeByteBuffer::writeBytes(uint8_t *b, uint32_t length, bool *error) {
         }
         writeBytesInternal(b, 0, length);
     } else {
-        _capacity += length;
+        addCalculatedSize(length);
     }
 }
 
 void NativeByteBuffer::writeBytes(uint8_t *b, uint32_t offset, uint32_t length, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + length > _limit) {
+        if (length > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -242,7 +290,7 @@ void NativeByteBuffer::writeBytes(uint8_t *b, uint32_t offset, uint32_t length, 
         }
         writeBytesInternal(b, offset, length);
     } else {
-        _capacity += length;
+        addCalculatedSize(length);
     }
 }
 
@@ -252,7 +300,8 @@ void NativeByteBuffer::writeBytes(NativeByteBuffer *b, bool *error) {
         return;
     }
     if (!calculateSizeOnly) {
-        if (_position + length > _limit) {
+        if (length > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -262,13 +311,14 @@ void NativeByteBuffer::writeBytes(NativeByteBuffer *b, bool *error) {
         writeBytesInternal(b->buffer + b->_position, 0, length);
         b->position(b->limit());
     } else {
-        _capacity += length;
+        addCalculatedSize(length);
     }
 }
 
 void NativeByteBuffer::writeBytes(ByteArray *b, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + b->length > _limit) {
+        if (b->length > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -277,7 +327,7 @@ void NativeByteBuffer::writeBytes(ByteArray *b, bool *error) {
         }
         writeBytesInternal(b->bytes, 0, b->length);
     } else {
-        _capacity += b->length;
+        addCalculatedSize(b->length);
     }
 }
 
@@ -288,7 +338,8 @@ void NativeByteBuffer::writeBytesInternal(uint8_t *b, uint32_t offset, uint32_t 
 
 void NativeByteBuffer::writeByte(uint8_t i, bool *error) {
     if (!calculateSizeOnly) {
-        if (_position + 1 > _limit) {
+        if (1 > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -297,18 +348,29 @@ void NativeByteBuffer::writeByte(uint8_t i, bool *error) {
         }
         buffer[_position++] = i;
     } else {
-        _capacity += 1;
+        addCalculatedSize(1);
     }
 }
 
-void NativeByteBuffer::writeString(std::string s, bool *error) {
+void NativeByteBuffer::writeString(const std::string &s, bool *error) {
+    if (s.length() > 0x00ffffff) {
+        writeError = true;
+        if (error != nullptr) *error = true;
+        return;
+    }
     writeByteArray((uint8_t *) s.c_str(), (uint32_t) s.length(), error);
 }
 
 void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t offset, uint32_t length, bool *error) {
+    if (length > 0x00ffffff) {
+        writeError = true;
+        if (error != nullptr) *error = true;
+        return;
+    }
     if (length <= 253) {
         if (!calculateSizeOnly) {
-            if (_position + 1 > _limit) {
+            if (1 > _limit - _position) {
+                writeError = true;
                 if (error != nullptr) {
                     *error = true;
                 }
@@ -317,11 +379,12 @@ void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t offset, uint32_t leng
             }
             buffer[_position++] = (uint8_t) length;
         } else {
-            _capacity += 1;
+            addCalculatedSize(1);
         }
     } else {
         if (!calculateSizeOnly) {
-            if (_position + 4 > _limit) {
+            if (4 > _limit - _position) {
+                writeError = true;
                 if (error != nullptr) {
                     *error = true;
                 }
@@ -333,11 +396,12 @@ void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t offset, uint32_t leng
             buffer[_position++] = (uint8_t) (length >> 8);
             buffer[_position++] = (uint8_t) (length >> 16);
         } else {
-            _capacity += 4;
+            addCalculatedSize(4);
         }
     }
     if (!calculateSizeOnly) {
-        if (_position + length > _limit) {
+        if (length > _limit - _position) {
+            writeError = true;
             if (error != nullptr) {
                 *error = true;
             }
@@ -346,13 +410,14 @@ void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t offset, uint32_t leng
         }
         writeBytesInternal(b, offset, length);
     } else {
-        _capacity += length;
+        addCalculatedSize(length);
     }
     uint32_t addition = (length + (length <= 253 ? 1 : 4)) % 4;
     if (addition != 0) {
         addition = 4 - addition;
     }
-    if (!calculateSizeOnly && _position + addition > _limit) {
+    if (!calculateSizeOnly && addition > _limit - _position) {
+        writeError = true;
         if (error != nullptr) {
             *error = true;
         }
@@ -363,7 +428,7 @@ void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t offset, uint32_t leng
         if (!calculateSizeOnly) {
             buffer[_position++] = (uint8_t) 0;
         } else {
-            _capacity += 1;
+            addCalculatedSize(1);
         }
     }
 }
@@ -373,11 +438,21 @@ void NativeByteBuffer::writeByteArray(uint8_t *b, uint32_t length, bool *error) 
 }
 
 void NativeByteBuffer::writeByteArray(NativeByteBuffer *b, bool *error) {
+    if (b == nullptr || b->limit() > 0x00ffffff) {
+        writeError = true;
+        if (error != nullptr) *error = true;
+        return;
+    }
     b->rewind();
     writeByteArray(b->buffer, 0, b->limit(), error);
 }
 
 void NativeByteBuffer::writeByteArray(ByteArray *b, bool *error) {
+    if (b == nullptr) {
+        writeError = true;
+        if (error != nullptr) *error = true;
+        return;
+    }
     writeByteArray(b->bytes, 0, b->length, error);
 }
 
@@ -419,7 +494,7 @@ void NativeByteBuffer::writeByte(uint8_t i) {
     writeByte(i, nullptr);
 }
 
-void NativeByteBuffer::writeString(std::string s) {
+void NativeByteBuffer::writeString(const std::string &s) {
     writeString(s, nullptr);
 }
 
@@ -700,23 +775,20 @@ void NativeByteBuffer::markInUse() {
 }
 
 #ifdef ANDROID
-jobject NativeByteBuffer::getJavaByteBuffer() {
-    if (javaByteBuffer == nullptr && javaVm != nullptr) {
-        JNIEnv *env = 0;
-        if (javaVm->GetEnv((void **) &env, JNI_VERSION_1_6) != JNI_OK) {
-		    if (LOGS_ENABLED) DEBUG_E("can't get jnienv");
-            exit(1);
-	    }
-        javaByteBuffer = env->NewDirectByteBuffer(buffer, _capacity);
-        if (javaByteBuffer == nullptr) {
-            if (LOGS_ENABLED) DEBUG_E("can't allocate NativeByteBuffer buffer");
-            exit(1);
-        }
-        DEBUG_REF("nativebytebuffer");
-        jobject globalRef = env->NewGlobalRef(javaByteBuffer);
-        env->DeleteLocalRef(javaByteBuffer);
-        javaByteBuffer = globalRef;
+jobject NativeByteBuffer::getJavaByteBuffer(JNIEnv *env) const {
+    if (javaVm == nullptr) {
+        return nullptr;
     }
-    return javaByteBuffer;
+    if (env->ExceptionCheck()) {
+        failJavaByteBuffer("pending JNI exception before NativeByteBuffer view creation");
+    }
+    const jobject localRef = javaAllocation != nullptr
+            ? env->NewLocalRef(javaAllocation)
+            : env->NewDirectByteBuffer(buffer, _capacity);
+    if (localRef == nullptr || env->ExceptionCheck()) {
+        env->DeleteLocalRef(localRef);
+        failJavaByteBuffer("can't create NativeByteBuffer Java view");
+    }
+    return localRef;
 }
 #endif

@@ -2,6 +2,8 @@
 
 package org.telegram.ui.Components;
 
+import org.telegram.utils.recorder.round.RoundVideoSession.CameraFacing;
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -10,17 +12,35 @@ import android.view.View;
 import android.widget.FrameLayout;
 
 import app.nimarkogram.messenger.AppConfig;
+import app.nimarkogram.messenger.camera.CameraXUtils;
 
-import org.telegram.messenger.AppGlobalConfig;
 import org.telegram.messenger.ImageReceiver;
+import org.telegram.messenger.MediaController;
+import org.telegram.messenger.VideoEditedInfo;
 import org.telegram.messenger.UserConfig;
-import org.telegram.utils.settings.SharedSettings;
 import org.telegram.ui.ActionBar.Theme;
+import org.telegram.utils.settings.SharedSettings;
 import org.telegram.ui.Components.blur3.BlurredBackgroundDrawableViewFactory;
 import org.telegram.ui.Components.blur3.drawable.color.BlurredBackgroundColorProvider;
 
-
 public abstract class InstantCameraViewBase extends FrameLayout {
+
+    public interface Delegate {
+
+        View getFragmentView();
+        void sendMedia(MediaController.PhotoEntry entry, VideoEditedInfo videoEditedInfo, boolean notify, int scheduleDate, int scheduleRepeatPeriod, boolean b1, long stars);
+        Activity getParentActivity();
+        int getClassGuid();
+        long getDialogId();
+
+        default boolean isSecretChat() {
+            return false;
+        }
+
+        default boolean isInScheduleMode() {
+            return false;
+        }
+    }
 
 
     public interface AnimationCallback {
@@ -47,10 +67,9 @@ public abstract class InstantCameraViewBase extends FrameLayout {
         super(context);
     }
 
-
     public static InstantCameraViewBase create(
             Context context,
-            InstantCameraView.Delegate delegate,
+            Delegate delegate,
             Theme.ResourcesProvider resourcesProvider,
             boolean isNewDesign
     ) {
@@ -68,17 +87,26 @@ public abstract class InstantCameraViewBase extends FrameLayout {
     public static boolean isUsingCamera2Implementation() {
 
 
-        return AppConfig.cameraType != AppConfig.CAMERA_X
-                && isCamera2Enabled(UserConfig.selectedAccount);
+        return isCamera2Enabled(UserConfig.selectedAccount);
+    }
+
+    public static boolean hasTelegramRecorderSettings() {
+        return !CameraXUtils.isCurrentCameraCameraX() && AppConfig.cameraType != AppConfig.CAMERA_2;
     }
 
     public static boolean isCamera2Enabled(int account) {
-        if (AppConfig.cameraType == AppConfig.CAMERA_X) return false;
-        return SharedSettings.roundVideoCamera2Enabled.isSet() ?
-            SharedSettings.roundVideoCamera2Enabled.get() :
-            !AppGlobalConfig.getInstance(account).roundVideoRecorderV2Disabled.get();
+        return hasTelegramRecorderSettings() && SharedSettings.roundVideoCamera2Enabled.get();
     }
 
+
+    protected abstract boolean needsRecorderReplacement();
+
+    public final boolean removeIfRecorderChanged() {
+        if (getVisibility() == VISIBLE || !needsRecorderReplacement()) return false;
+        destroy(true);
+        if (getParent() instanceof android.view.ViewGroup parent) parent.removeView(this);
+        return true;
+    }
 
     public final void setAnimationCallback(AnimationCallback animationCallback) {
         this.animationCallback = animationCallback;
@@ -139,6 +167,10 @@ public abstract class InstantCameraViewBase extends FrameLayout {
 
 
     public abstract void showCamera(boolean fromPaused);
+
+    public void startWithCamera(CameraFacing selectedCamera) {
+        showCamera(false);
+    }
 
 
     public abstract void startAnimation(boolean open, boolean fromPaused);

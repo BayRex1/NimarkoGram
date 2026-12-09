@@ -4,6 +4,7 @@ package org.telegram.ui.Components;
 
 import static org.telegram.messenger.AndroidUtilities.dp;
 
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -94,6 +95,7 @@ public class AnimatedEmojiDrawable extends Drawable {
     public static final int CACHE_TYPE_NOANIMATE_FOLDER = 26;
 
     private static SparseArray<LongSparseArray<AnimatedEmojiDrawable>> globalEmojiCache;
+
     public static void dropGlobalEmojiCache() {
         if (globalEmojiCache != null) {
             globalEmojiCache.clear();
@@ -703,16 +705,19 @@ public class AnimatedEmojiDrawable extends Drawable {
         if (holders != null && !holders.isEmpty()) return true;
         if (views == null || views.isEmpty()) return true;
         for (int i = 0; i < views.size(); i++) {
-            View view = views.get(i);
-            boolean presented = view != null;
-            while (view != null && presented) {
-                presented = view.getVisibility() == View.VISIBLE && view.getAlpha() > 0f;
-                ViewParent parent = view.getParent();
-                view = parent instanceof View ? (View) parent : null;
-            }
-            if (presented) return true;
+            if (isPresentedHost(views.get(i))) return true;
         }
         return false;
+    }
+
+    private static boolean isPresentedHost(View view) {
+        if (view == null) return false;
+        while (view != null) {
+            if (view.getVisibility() != View.VISIBLE || view.getAlpha() <= 0f) return false;
+            ViewParent parent = view.getParent();
+            view = parent instanceof View ? (View) parent : null;
+        }
+        return true;
     }
 
     public void setupDocument(TLRPC.Document document) {
@@ -967,6 +972,16 @@ public class AnimatedEmojiDrawable extends Drawable {
             imageReceiver.drawWithoutLoadFade(canvas);
         } else {
             imageReceiver.draw(canvas);
+        }
+    }
+
+    public void drawForTopicSearch(Canvas canvas, Rect bounds, View host) {
+        if (imageReceiver != null && !isPresentedHost(host) && imageReceiver.hasReadyImage()) {
+            imageReceiver.setImageCoords(bounds);
+            imageReceiver.setAlpha(1f);
+            imageReceiver.drawWithoutLoadFade(canvas);
+        } else {
+            draw(canvas, bounds, 1f);
         }
     }
 

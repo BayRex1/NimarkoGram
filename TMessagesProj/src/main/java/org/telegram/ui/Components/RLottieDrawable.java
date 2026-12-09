@@ -1,5 +1,3 @@
-/* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -8,11 +6,14 @@
  * Copyright Nikolai Kudashov, 2013-2018.
  */
 
+/* Modifications Copyright (C) 2026 Ettacent */
+
 package org.telegram.ui.Components;
 
 import static org.telegram.messenger.AndroidUtilities.readRes;
 
 import android.app.Activity;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -59,12 +60,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+
 import me.vkryl.core.reference.ReferenceList;
 
 import app.nimarkogram.messenger.icons.AnimatedCallIcons;
 import app.nimarkogram.messenger.icons.AnimatedIconCatalog;
 import app.nimarkogram.messenger.icons.AnimatedIconRenderer;
 import app.nimarkogram.messenger.icons.AnimatedIconSpec;
+import app.nimarkogram.messenger.icons.IconResources;
+
 public class RLottieDrawable extends BitmapDrawable implements Animatable, BitmapsCache.Cacheable {
 
     public boolean skipFrameUpdate;
@@ -148,12 +152,13 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     private Runnable onAnimationEndListener;
 
     private NativePtrArgs args;
-
     private AnimatedIconSpec packIconSpec;
     private AnimatedIconRenderer[] packIconRenderers;
+    private IconResources callIconResources;
     private volatile long packLayerColor;
     private volatile long packLaterLayerColor;
     private ColorFilter packDefaultColorFilter;
+
     private final Runnable uiRunnableNoFrame = this::uiRunnableNoFrameImpl;
 
     private void uiRunnableNoFrameImpl() {
@@ -195,6 +200,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
 
     private final class CacheGenerationTask implements Runnable {
         final AtomicInteger state = new AtomicInteger(); // queued, running, cancelled
+
         @Override
         public void run() {
             if (!state.compareAndSet(0, 1)) return;
@@ -208,6 +214,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
             }
         }
     }
+
     private void cancelQueuedCacheGeneration() {
         CacheGenerationTask task = cacheGenerateTask;
         if (task == null || !task.state.compareAndSet(0, 2)) return;
@@ -217,6 +224,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
         genCacheSend = false;
         BitmapsCache.decrementTaskCounter();
     }
+
     @UiThread
     private void uiRunnableCacheFinishedImpl(CacheGenerationTask task) {
         if (cacheGenerateTask != task) return;
@@ -239,9 +247,14 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     BitmapsCache bitmapsCache;
     int generateCacheFramePointer;
 
-    public static synchronized void createCacheGenQueue() {
-        if (lottieCacheGenerateQueue == null) {
-            lottieCacheGenerateQueue = new DispatchQueue("cache generator queue");
+    public static void createCacheGenQueue() {
+        if (lottieCacheGenerateQueue != null) {
+            return;
+        }
+        synchronized (RLottieDrawable.class) {
+            if (lottieCacheGenerateQueue == null) {
+                lottieCacheGenerateQueue = new DispatchQueue("cache generator queue");
+            }
         }
     }
 
@@ -351,8 +364,10 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
             if (preResult != LOAD_FRAME_RESULT_OK) {
                 return preResult;
             }
+
             final boolean needClearBitmap;
             final Bitmap bitmap;
+
             if (backgroundBitmap != null) {
                 bitmap = backgroundBitmap;
                 needClearBitmap = true;
@@ -361,6 +376,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
                 bitmap = backgroundBitmap = Bitmap.createBitmap(width, height, config);
                 needClearBitmap = false;
             }
+
             final int result = loadFrameRunnableImpl(bitmap, needClearBitmap);
             if (result == LOAD_FRAME_RESULT_OK) {
                 afterLoadFrameImpl();
@@ -372,6 +388,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
             return LOAD_FRAME_RESULT_ERROR;
         }
     }
+
     @WorkerThread
     protected int beforeLoadFrameImpl() {
         if (isRecycled) {
@@ -393,9 +410,11 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
 
         return LOAD_FRAME_RESULT_OK;
     }
+
     @WorkerThread
     protected int loadFrameRunnableImpl(Bitmap bitmap, boolean needClearBitmap) {
         applyPendingColorsUpdates();
+
         final RLottieNative ptrToUse = nativePtr;
         final int frameToRender = currentFrame;
         int result = -1;
@@ -445,6 +464,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
         nextRenderingFrame = frameToRender;
         return LOAD_FRAME_RESULT_OK;
     }
+
     @WorkerThread
     protected void afterLoadFrameImpl() {
         int framesPerUpdates = shouldLimitFps ? 2 : 1;
@@ -670,9 +690,11 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     public RLottieDrawable(@RawRes int rawRes, String name, int w, int h, boolean startDecode, int[] colorReplacement) {
         this(rawRes, w, h, startDecode, colorReplacement);
     }
+
     public RLottieDrawable(@RawRes int rawRes, int w, int h) {
         this(rawRes, w, h, true, null);
     }
+
     public RLottieDrawable(@RawRes int rawRes, int w, int h, boolean startDecode, int[] colorReplacement) {
         width = w;
         height = h;
@@ -776,6 +798,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
         if (bitmapsCache == null || lottieCacheGenerateQueue == null || cacheGenerateTask == null) {
             return;
         }
+
         final View parent = masterParent != null ? masterParent.get() : null;
         final boolean mustCancel = parentViews.isEmpty() && getCallback() == null
             && (parent == null || !parent.isAttachedToWindow());
@@ -788,6 +811,7 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     protected final boolean hasParentView() {
         return !parentViews.isEmpty() || masterParent != null && masterParent.get() != null || getCallback() != null;
     }
+
     private @Nullable WeakReference<View> masterParent;
     private final ReferenceList<ImageReceiver> parentViews = new ReferenceList<>(true);
 
@@ -1096,13 +1120,14 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     protected boolean bothRenderingBitmapsAreNull() {
         return renderingBitmap == null && nextRenderingBitmap == null;
     }
+
     @UiThread
     private void swapBuffers() {
         backgroundBitmap = renderingBitmap;
         if (packIconRenderers != null) {
             synchronized (packIconRenderers) {
                 renderingFrame = nextRenderingFrame;
-        renderingBitmap = nextRenderingBitmap;
+                renderingBitmap = nextRenderingBitmap;
             }
         } else {
             renderingBitmap = nextRenderingBitmap;
@@ -1171,11 +1196,30 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
         drawInternal(canvas, paint, false, 0, 0);
     }
 
+    public final void bindPrivateCallIcons(Context context) {
+        callIconResources = IconResources.forCallButton(context);
+        if (callIconResources != null) callIconResources.getCallButtonIcons();
+    }
+
+    public final boolean hasPrivateCallArtwork() {
+        if (callIconResources == null || packIconSpec == null) return false;
+        IconResources.NavigationIcons icons = callIconResources.getCallButtonIcons();
+        if (icons == null) return false;
+        for (int id : packIconSpec.icons) {
+            if (icons.getIcon(Math.abs(id)) == null) return false;
+        }
+        return true;
+    }
+
     public final void drawInternal(Canvas canvas, Paint overridePaint, boolean drawInBackground, long time, int threadIndex) {
-        if (!canLoadFrames() || destroyWhenDone) {
+        if (destroyWhenDone || isRecycled) {
             return;
         }
-        if (!drawInBackground) {
+        final boolean localCall = !drawInBackground && callIconResources != null;
+        final IconResources.NavigationIcons callIcons = localCall ? callIconResources.getCallButtonIcons() : null;
+        final boolean canLoad = canLoadFrames();
+        if (!canLoad && callIcons == null) return;
+        if (!drawInBackground && canLoad) {
             updateCurrentFrame(time, false);
         }
 
@@ -1186,24 +1230,30 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
             return;
         }
 
-        if (isInvalid || renderingBitmap == null) {
+        if ((isInvalid || renderingBitmap == null) && callIcons == null) {
             return;
         }
 
         if (packIconSpec != null) {
             final int displayedFrame;
             synchronized (packIconRenderers) {
-                if (isInvalid || renderingBitmap == null) return;
-                displayedFrame = renderingFrame;
+                if (isInvalid || renderingBitmap == null) {
+                    if (callIcons == null) return;
+                    displayedFrame = currentFrame;
+                } else {
+                    displayedFrame = renderingFrame;
+                }
             }
             if (!drawInBackground) rect.set(getBounds());
             long color = packIconSpec.usesLaterColor(displayedFrame) ? packLaterLayerColor : packLayerColor;
             boolean explicitFilter = paint.getColorFilter() != null && paint.getColorFilter() != packDefaultColorFilter;
             if (explicitFilter) color = 0;
             boolean sourceForeground = explicitFilter || paint.getShader() != null || (color & 0x100000000L) != 0;
-            if (packIconRenderers[drawInBackground ? threadIndex + 1 : 0].draw(canvas, packIconSpec,
+            IconResources.NavigationIcons artwork = localCall ? callIcons : IconResources.activeNavigationIcons();
+            if (packIconRenderers[drawInBackground ? threadIndex + 1 : 0].draw(artwork, canvas, packIconSpec,
                     displayedFrame, getFramesCount(), rect, paint, color, sourceForeground)) return;
         }
+        if (callIcons != null && (!canLoad || isInvalid || renderingBitmap == null)) return;
 
         float scaleX, scaleY;
         boolean needScale;
@@ -1306,9 +1356,11 @@ public class RLottieDrawable extends BitmapDrawable implements Animatable, Bitma
     public final boolean hasBitmap() {
         return !isRecycled && (renderingBitmap != null || nextRenderingBitmap != null) && !isInvalid;
     }
+
     public final boolean isRecycled() {
         return isRecycled || destroyWhenDone;
     }
+
     public final boolean hasRenderingBitmap() {
         return !isRecycled && !destroyWhenDone && canLoadFrames() && renderingBitmap != null && !isInvalid;
     }

@@ -1,6 +1,6 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.ui.Components;
+
 
 import android.content.Context;
 import android.graphics.drawable.Drawable;
@@ -39,7 +39,6 @@ public class UItem extends AdapterWithDiffUtils.Item {
     public int pad;
     public boolean hideDivider;
     public int iconResId;
-
     public boolean colorfulIcon;
     public int iconColorTop, iconColorBottom;
     public Drawable drawable;
@@ -145,6 +144,7 @@ public class UItem extends AdapterWithDiffUtils.Item {
         i.view = view;
         return i;
     }
+
     public static UItem asFullscreenCustom(View view, int minusHeight) {
         return asFullscreenCustom(view, minusHeight, false);
     }
@@ -253,6 +253,7 @@ public class UItem extends AdapterWithDiffUtils.Item {
         i.locked = true;
         return i;
     }
+
     public static UItem asButton(int id, int iconResId, CharSequence text) {
         UItem i = new UItem(UniversalAdapter.VIEW_TYPE_TEXT, false);
         i.id = id;
@@ -366,6 +367,10 @@ public class UItem extends AdapterWithDiffUtils.Item {
         i.text = text;
         i.subtext = subtext;
         return i;
+    }
+
+    public static UItem asShadow() {
+        return asShadow(null);
     }
 
     public static UItem asShadow(CharSequence text) {
@@ -658,6 +663,7 @@ public class UItem extends AdapterWithDiffUtils.Item {
         return item;
     }
 
+
     public UItem withUsername(boolean value) {
         withUsername = value;
         return this;
@@ -745,6 +751,10 @@ public class UItem extends AdapterWithDiffUtils.Item {
         }
         return this;
     }
+    public UItem setLinkAlias(String alias, com.exteragram.messenger.preferences.BasePreferencesActivity owner) {
+        return setLinkAlias(alias, (Object) owner);
+    }
+
     public UItem setLinkAlias(String alias, Object owner) {
         linkAlias = alias;
         if (owner instanceof BaseFragment) searchOwner = (BaseFragment) owner;
@@ -756,7 +766,6 @@ public class UItem extends AdapterWithDiffUtils.Item {
     }
     public String getLinkAlias()                                 { return linkAlias; }
     public UItem setCheckBoxIcon(int iconResId)                    { this.iconResId = iconResId; return this; }
-
     public UItem setTransparent(boolean transparent)               { this.transparent = transparent; return this; }
 
     public UItem setColorfulIcon(int iconResId, int color) {
@@ -845,7 +854,7 @@ public class UItem extends AdapterWithDiffUtils.Item {
                 return factory.equals(this, item);
             }
         }
-        return itemEquals(item);
+        return compareItem(item, viewType == UniversalAdapter.VIEW_TYPE_TEXT || viewType == UniversalAdapter.VIEW_TYPE_TEXT_SETTINGS);
     }
 
     @Override
@@ -875,6 +884,10 @@ public class UItem extends AdapterWithDiffUtils.Item {
     }
 
     public boolean itemEquals(UItem item) {
+        return compareItem(item, false);
+    }
+
+    private boolean compareItem(UItem item, boolean ignoreStatus) {
         return (
             id == item.id &&
             pad == item.pad &&
@@ -883,12 +896,12 @@ public class UItem extends AdapterWithDiffUtils.Item {
             hideDivider == item.hideDivider &&
             transparent == item.transparent &&
             red == item.red &&
-            locked == item.locked &&
+            (ignoreStatus || locked == item.locked) &&
             accent == item.accent &&
             view == item.view &&
             TextUtils.equals(text, item.text) &&
-            TextUtils.equals(subtext, item.subtext) &&
-            TextUtils.equals(textValue, item.textValue) &&
+            (ignoreStatus && viewType == UniversalAdapter.VIEW_TYPE_TEXT_SETTINGS || TextUtils.equals(subtext, item.subtext)) &&
+            (ignoreStatus || TextUtils.equals(textValue, item.textValue)) &&
             view == item.view &&
             intValue == item.intValue &&
             Math.abs(floatValue - item.floatValue) < 0.01f &&
@@ -914,14 +927,9 @@ public class UItem extends AdapterWithDiffUtils.Item {
                 case UniversalAdapter.VIEW_TYPE_FLICKER:
                     return intValue == item.intValue;
                 case UniversalAdapter.VIEW_TYPE_TEXT:
-                    return (
-                        object == item.object &&
-                        TextUtils.equals(text, item.text) &&
-                        TextUtils.equals(textValue, item.textValue) &&
-                        iconResId == item.iconResId &&
-                        accent == item.accent &&
-                        red == item.red
-                    );
+                case UniversalAdapter.VIEW_TYPE_TEXT_SETTINGS:
+                    return itemEquals(item) && colorfulIcon == item.colorfulIcon
+                            && iconColorTop == item.iconColorTop && iconColorBottom == item.iconColorBottom;
             }
         }
         return super.contentsEquals(item);

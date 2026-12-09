@@ -2,6 +2,8 @@
 
 package org.telegram.messenger;
 
+import app.nimarkogram.messenger.notifications.InAppNotifications;
+
 import static org.telegram.messenger.LocaleController.getString;
 
 import android.os.SystemClock;
@@ -100,6 +102,7 @@ public class PushListenerController {
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d(tag + " PRE START PROCESSING");
         }
+        final InAppNotifications.ForegroundSession receivedIn = InAppNotifications.foregroundSession();
         long receiveTime = SystemClock.elapsedRealtime();
         AndroidUtilities.runOnUIThread(() -> {
             if (BuildVars.LOGS_ENABLED) {
@@ -118,43 +121,42 @@ public class PushListenerController {
                 String jsonString = null;
                 try {
                     byte[] bytes = Base64.decode(data, Base64.URL_SAFE);
+                    byte[] strBytes;
                     NativeByteBuffer buffer = new NativeByteBuffer(bytes.length);
-                    buffer.writeBytes(bytes);
-                    buffer.position(0);
+                    try {
+                        buffer.writeBytes(bytes);
+                        buffer.position(0);
 
-                    if (SharedConfig.pushAuthKeyId == null) {
-                        SharedConfig.pushAuthKeyId = new byte[8];
-                        byte[] authKeyHash = Utilities.computeSHA1(SharedConfig.pushAuthKey);
-                        System.arraycopy(authKeyHash, authKeyHash.length - 8, SharedConfig.pushAuthKeyId, 0, 8);
-                    }
-                    byte[] inAuthKeyId = new byte[8];
-                    buffer.readBytes(inAuthKeyId, true);
-                    if (!Arrays.equals(SharedConfig.pushAuthKeyId, inAuthKeyId)) {
-                        onDecryptError();
-                        if (BuildVars.LOGS_ENABLED) {
-                            FileLog.d(String.format(Locale.US, tag + " DECRYPT ERROR 2 k1=%s k2=%s, key=%s", Utilities.bytesToHex(SharedConfig.pushAuthKeyId), Utilities.bytesToHex(inAuthKeyId), Utilities.bytesToHex(SharedConfig.pushAuthKey)));
+                        byte[] inAuthKeyId = new byte[8];
+                        buffer.readBytes(inAuthKeyId, true);
+                        byte[] pushKey = SharedConfig.pushAuthKey;
+                        if (!matchesPushKey(pushKey, inAuthKeyId)) {
+                            onDecryptError();
+                            if (BuildVars.LOGS_ENABLED) FileLog.d(tag + " DECRYPT ERROR: unrecognized push key");
+                            return;
                         }
-                        return;
-                    }
 
-                    byte[] messageKey = new byte[16];
-                    buffer.readBytes(messageKey, true);
+                        byte[] messageKey = new byte[16];
+                        buffer.readBytes(messageKey, true);
 
-                    MessageKeyData messageKeyData = MessageKeyData.generateMessageKeyData(SharedConfig.pushAuthKey, messageKey, true, 2);
-                    Utilities.aesIgeEncryption(buffer.buffer, messageKeyData.aesKey, messageKeyData.aesIv, false, false, 24, bytes.length - 24);
+                        MessageKeyData messageKeyData = MessageKeyData.generateMessageKeyData(pushKey, messageKey, true, 2);
+                        Utilities.aesIgeEncryption(buffer.buffer, messageKeyData.aesKey, messageKeyData.aesIv, false, false, 24, bytes.length - 24);
 
-                    byte[] messageKeyFull = Utilities.computeSHA256(SharedConfig.pushAuthKey, 88 + 8, 32, buffer.buffer, 24, buffer.buffer.limit());
-                    if (!Utilities.arraysEquals(messageKey, 0, messageKeyFull, 8)) {
-                        onDecryptError();
-                        if (BuildVars.LOGS_ENABLED) {
-                            FileLog.d(String.format(tag + " DECRYPT ERROR 3, key = %s", Utilities.bytesToHex(SharedConfig.pushAuthKey)));
+                        byte[] messageKeyFull = Utilities.computeSHA256(pushKey, 88 + 8, 32, buffer.buffer, 24, buffer.buffer.limit());
+                        if (!Utilities.arraysEquals(messageKey, 0, messageKeyFull, 8)) {
+                            onDecryptError();
+                            if (BuildVars.LOGS_ENABLED) {
+                                FileLog.d(tag + " DECRYPT ERROR: message key mismatch");
+                            }
+                            return;
                         }
-                        return;
-                    }
 
-                    int len = buffer.readInt32(true);
-                    byte[] strBytes = new byte[len];
-                    buffer.readBytes(strBytes, true);
+                        int len = buffer.readInt32(true);
+                        strBytes = new byte[len];
+                        buffer.readBytes(strBytes, true);
+                    } finally {
+                        buffer.reuse();
+                    }
                     jsonString = new String(strBytes);
                     JSONObject json = new JSONObject(jsonString);
 
@@ -201,9 +203,12 @@ public class PushListenerController {
                     }
                     int account = UserConfig.selectedAccount;
                     boolean foundAccount = false;
+                    long accountSession = -1;
                     for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
-                        if (UserConfig.getInstance(a).getClientUserId() == accountUserId) {
+                        long session = InAppNotifications.session(a);
+                        if (accountUserId != 0 && UserConfig.getInstance(a).getClientUserId() == accountUserId) {
                             account = a;
+                            accountSession = session;
                             foundAccount = true;
                             break;
                         }
@@ -269,12 +274,7 @@ public class PushListenerController {
                             return;
                         }
                         case "SESSION_REVOKE": {
-                            AndroidUtilities.runOnUIThread(() -> {
-                                if (UserConfig.getInstance(accountFinal).getClientUserId() != 0) {
-                                    UserConfig.getInstance(accountFinal).clearConfig();
-                                    MessagesController.getInstance(accountFinal).performLogout(0);
-                                }
-                            });
+                            ConnectionsManager.onLogout(accountFinal, accountUserId, accountSession);
                             countDownLatch.countDown();
                             return;
                         }
@@ -319,7 +319,7 @@ public class PushListenerController {
                             ArrayList<MessageObject> arrayList = new ArrayList<>();
                             arrayList.add(messageObject);
                             FileLog.d("PushListenerController push OAUTH notification to NotificationsController of " + messageOwner.dialog_id);
-                            NotificationsController.getInstance(currentAccount).processNewMessages(arrayList, true, true, countDownLatch);
+                            NotificationsController.getInstance(currentAccount).processNewMessages(arrayList, true, true, countDownLatch, receivedIn);
                             return;
                         }
                     }
@@ -1510,7 +1510,7 @@ public class PushListenerController {
                                         final int mid = msg_id;
                                         AndroidUtilities.runOnUIThread(() -> MessagesController.getInstance(accountFinal).reportMessageDelivery(did, mid, true));
                                     }
-                                    NotificationsController.getInstance(currentAccount).processNewMessages(arrayList, true, true, countDownLatch);
+                                    NotificationsController.getInstance(currentAccount).processNewMessages(arrayList, true, true, countDownLatch, receivedIn);
                                 }
                             } else if ("CONF_CALL_MISSED".equalsIgnoreCase(loc_key)) {
                                 final long call_id = custom.getLong("call_id");
@@ -1763,6 +1763,12 @@ public class PushListenerController {
             }
         }
         return null;
+    }
+
+    private static boolean matchesPushKey(byte[] key, byte[] id) {
+        if (key == null || key.length != 256 || id.length != 8) return false;
+        byte[] hash = Utilities.computeSHA1(key);
+        return Arrays.equals(Arrays.copyOfRange(hash, hash.length - 8, hash.length), id);
     }
 
     private static void onDecryptError() {

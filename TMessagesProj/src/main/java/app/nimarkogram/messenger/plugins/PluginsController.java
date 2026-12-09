@@ -8,11 +8,14 @@ import app.nimarkogram.messenger.plugins.intents.IntentsController;
 import app.nimarkogram.messenger.plugins.ui.PluginUiRegistry;
 import app.nimarkogram.messenger.plugins.utils.PluginsWatchdog;
 import app.nimarkogram.messenger.utils.AppRestartHelper;
-import app.nimarkogram.messenger.wsbypass.WsBypassCore;
+import app.nimarkogram.messenger.distribution.ClientRelays;
 import java.util.Objects;
 import java.util.function.Predicate;
+
 import android.content.SharedPreferences;
+import android.os.AsyncTask;
 import android.os.Build;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
 import com.chaquo.python.PyObject;
@@ -23,6 +26,10 @@ import app.nimarkogram.messenger.plugins.hooks.MenuItemRecord;
 import app.nimarkogram.messenger.plugins.hooks.PluginsHooks;
 import app.nimarkogram.messenger.plugins.hooks.XposedHookRecord;
 import app.nimarkogram.messenger.plugins.models.SettingItem;
+import app.nimarkogram.messenger.plugins.models.EditTextSetting;
+import app.nimarkogram.messenger.plugins.models.InputSetting;
+import app.nimarkogram.messenger.plugins.models.SelectorSetting;
+import app.nimarkogram.messenger.plugins.models.SwitchSetting;
 import app.nimarkogram.messenger.plugins.ui.PluginsActivity;
 import app.nimarkogram.messenger.plugins.ui.components.InstallPluginBottomSheet;
 import app.nimarkogram.messenger.plugins.ui.components.SafeModeBottomSheet;
@@ -37,20 +44,27 @@ import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CopyOnWriteArraySet;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.function.Supplier;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ApplicationLoader;
@@ -109,7 +123,6 @@ public class PluginsController implements PluginsHooks {
     public PluginsWatchdog getWatchdog() { return watchdog; }
 
     static {
-
         engines.put(PluginsConstants.PYTHON, new com.exteragram.messenger.plugins.PythonPluginsEngine());
     }
 
@@ -119,6 +132,10 @@ public class PluginsController implements PluginsHooks {
     public final ConcurrentHashMap<String, Plugin> plugins = new ConcurrentHashMap<>();
     public final ConcurrentHashMap<String, List<SettingItem>> settings = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, PluginRuntimeToken> settingsRuntimeTokens =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AtomicLong> settingsUiRevisions =
+            new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Long> settingsUiCompletedResets =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuItemRecord> menuItemsById = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<MenuItemRecord>> menuItemsByMenuType = new ConcurrentHashMap<>();
@@ -153,10 +170,8 @@ public class PluginsController implements PluginsHooks {
     private final Object hooksCacheLock = new Object();
     private volatile boolean hooksCacheDirty = true;
     public SharedPreferences preferences = ApplicationLoader.applicationContext.getSharedPreferences("plugin_settings", 0);
-
     private final Set<String> enablingInProgress =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
-
     private final Set<String> startupActivations =
             Collections.newSetFromMap(new ConcurrentHashMap<>());
     public static final int RUNTIME_TASK_DROP = 0;
@@ -167,6 +182,42 @@ public class PluginsController implements PluginsHooks {
         private final String pluginId;
         private final int generation;
         private final long instanceId;
+
+        private static final CountDownLatch RETIRED = new CountDownLatch(0);
+        private final AtomicReference<CountDownLatch> stopLatch =
+                new AtomicReference<>(new CountDownLatch(1));
+        private final AtomicBoolean cleanupPending = new AtomicBoolean();
+        private volatile Thread cleanupThread;
+
+        public void markCleanupPending() {
+            cleanupPending.set(true);
+        }
+
+        public boolean isCleanupThread() {
+            return cleanupThread == Thread.currentThread();
+        }
+
+        public boolean isStopEventSet() {
+            return stopLatch.get().getCount() == 0;
+        }
+
+        public void setStopEvent() {
+            stopLatch.get().countDown();
+        }
+
+        public boolean awaitStopEvent(long timeoutNanos) throws InterruptedException {
+            CountDownLatch latch = stopLatch.get();
+            if (timeoutNanos >= 0) return latch.await(timeoutNanos, TimeUnit.NANOSECONDS);
+            latch.await();
+            return true;
+        }
+
+        public void clearStopEvent() {
+            CountDownLatch previous = stopLatch.get();
+            if (previous != RETIRED && previous.getCount() == 0) {
+                stopLatch.compareAndSet(previous, new CountDownLatch(1));
+            }
+        }
 
         PluginRuntimeToken(String pluginId, int generation, long instanceId) {
             this.pluginId = pluginId;
@@ -237,7 +288,8 @@ public class PluginsController implements PluginsHooks {
     private final AtomicLong nextRuntimeInstanceId = new AtomicLong();
     private final ConcurrentHashMap<String, RuntimeSlot> currentRuntimeByPlugin =
             new ConcurrentHashMap<>();
-
+    private final ConcurrentHashMap<String, PluginRuntimeToken> lastPreparedRuntimeByPlugin =
+            new ConcurrentHashMap<>();
     private final ConcurrentHashMap<PluginRuntimeToken, RuntimeSlot> runtimeSlotsByToken =
             new ConcurrentHashMap<>();
     private static final int MAX_RETAINED_RUNTIME_SCOPE_DEPTH = 32;
@@ -254,6 +306,7 @@ public class PluginsController implements PluginsHooks {
 
     private final ThreadLocal<RuntimeScopeStack> runtimeScopes =
             ThreadLocal.withInitial(RuntimeScopeStack::new);
+    private final ThreadLocal<PluginRuntimeToken> pluginWorkerRuntime = new ThreadLocal<>();
 
     public static final class PluginInitializationToken {
         final String pluginId;
@@ -286,15 +339,11 @@ public class PluginsController implements PluginsHooks {
             return Objects.hash(pluginId, generation);
         }
     }
-
     private final ThreadLocal<PluginInitializationToken> initializationPermit = new ThreadLocal<>();
-
     private final ThreadLocal<PluginRuntimeToken> pluginUnloadPermit =
             new ThreadLocal<>();
-
     private final ConcurrentHashMap<PluginInitializationToken, AtomicInteger>
             activePluginInitializations = new ConcurrentHashMap<>();
-
     private final ConcurrentHashMap<String, Boolean> pendingToggleState =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CopyOnWriteArrayList<PendingToggleCallback>>
@@ -302,7 +351,6 @@ public class PluginsController implements PluginsHooks {
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> toggleGenerations = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Object> toggleGenerationLocks = new ConcurrentHashMap<>();
-
     private final ConcurrentHashMap<String, Integer> runtimeEpochs = new ConcurrentHashMap<>();
 
     private static final class PendingToggleCallback {
@@ -324,9 +372,7 @@ public class PluginsController implements PluginsHooks {
 
     private static final class PluginCleanup {
         final String pluginId;
-
         final PluginRuntimeToken runtimeToken;
-
         final PluginRuntimeToken quiescenceToken;
         final List<HookRecord> detachedHooks;
         final boolean settingsDetached;
@@ -504,6 +550,7 @@ public class PluginsController implements PluginsHooks {
         } catch (Throwable ignored) {
         }
     }
+
     private Object generationLock(String pluginId) {
         return toggleGenerationLocks.computeIfAbsent(pluginId, ignored -> new Object());
     }
@@ -540,6 +587,7 @@ public class PluginsController implements PluginsHooks {
             RuntimeSlot slot = new RuntimeSlot(token);
             currentRuntimeByPlugin.put(pluginId, slot);
             runtimeSlotsByToken.put(token, slot);
+            lastPreparedRuntimeByPlugin.put(pluginId, token);
             return token;
         } } catch (Throwable cleanupFailure2) {
             cleanupBodyFailure2 = cleanupFailure2;
@@ -570,6 +618,29 @@ public class PluginsController implements PluginsHooks {
             return null;
         }
         return slot.token;
+    }
+
+    public PluginRuntimeToken pushPluginWorkerRuntime(PluginRuntimeToken token) {
+        if (token == null) throw new IllegalArgumentException("Missing plugin worker runtime");
+        PluginRuntimeToken previous = pluginWorkerRuntime.get();
+        pluginWorkerRuntime.set(token);
+        return previous;
+    }
+
+    public void restorePluginWorkerRuntime(
+            PluginRuntimeToken token, PluginRuntimeToken previous) {
+        if (token == null || !token.equals(pluginWorkerRuntime.get())) {
+            pluginWorkerRuntime.remove();
+            throw new IllegalStateException("Mismatched plugin worker runtime");
+        }
+        if (previous == null) pluginWorkerRuntime.remove();
+        else pluginWorkerRuntime.set(previous);
+    }
+
+    private PluginRuntimeToken captureBadgePluginRuntime() {
+        PluginRuntimeToken token = captureCurrentPluginRuntime();
+        if (token != null || initializationPermit.get() != null) return token;
+        return pluginWorkerRuntime.get();
     }
 
     public boolean enterPluginRuntime(PluginRuntimeToken token) {
@@ -701,6 +772,41 @@ public class PluginsController implements PluginsHooks {
             throw cleanupFailure6;
         } finally {
             cleanupPhase6.close(cleanupBodyFailure6);
+        }
+        scheduleRetiredPluginCleanups(token);
+    }
+
+    private void scheduleRetiredPluginCleanups(PluginRuntimeToken token) {
+        if (token == null) return;
+        runWhenPluginRuntimeQuiescent(token, () -> runRetiredPluginCleanups(token, true));
+    }
+
+    void runRetiredPluginCleanups(PluginRuntimeToken token, boolean background) {
+        if (token == null || token.stopLatch.get() != PluginRuntimeToken.RETIRED
+                || PythonPluginsEngine.isProcessPythonRuntimeAbandoned()
+                || !token.cleanupPending.compareAndSet(true, false)) return;
+        if (background) {
+            Thread worker = new Thread(() -> invokeRetiredPluginCleanups(token),
+                    "plugin-cleanup-" + token.instanceId);
+            worker.setDaemon(true);
+            worker.start();
+        } else {
+            invokeRetiredPluginCleanups(token);
+        }
+    }
+
+    private void invokeRetiredPluginCleanups(PluginRuntimeToken token) {
+        if (PythonPluginsEngine.isProcessPythonRuntimeAbandoned()) return;
+        PluginRuntimeToken previous = pushPluginWorkerRuntime(token);
+        token.cleanupThread = Thread.currentThread();
+        try {
+            com.chaquo.python.Python.getInstance().getModule("plugin_runtime")
+                    .callAttr("_retire_cleanups", token);
+        } catch (Throwable failure) {
+            FileLog.e("Error running plugin cleanup for " + token, failure);
+        } finally {
+            token.cleanupThread = null;
+            restorePluginWorkerRuntime(token, previous);
         }
     }
 
@@ -870,6 +976,33 @@ public class PluginsController implements PluginsHooks {
         return getPluginRuntimeTaskDecision(token) == RUNTIME_TASK_RUN;
     }
 
+    public boolean canPluginMutateSettings(PluginRuntimeToken token) {
+        if (token == null) return false;
+        synchronized (generationLock(token.pluginId)) {
+            PluginRuntimeToken scoped = runtimeScopes.get().peek();
+            if (scoped != null && !scoped.equals(token)) return false;
+            RuntimeSlot slot = currentRuntimeByPlugin.get(token.pluginId);
+            if (token.equals(pluginUnloadPermit.get())) {
+                RuntimeSlot unloading = runtimeSlotsByToken.get(token);
+                return token.equals(scoped) && unloading != null && unloading.activeCalls > 0
+                        && token.equals(lastPreparedRuntimeByPlugin.get(token.pluginId))
+                        && (slot == null || slot == unloading);
+            }
+            if (AppConfig.pluginsSafeMode || slot == null || !slot.token.equals(token)
+                    || slot.state == RuntimeState.REVOKED || runtimeSlotsByToken.get(token) != slot
+                    || toggleGenerations.getOrDefault(token.pluginId, 0) != token.generation) {
+                return false;
+            }
+            if (slot.state == RuntimeState.PREPARING) {
+                PluginInitializationToken permit = initializationPermit.get();
+                return permit != null && permit.generation == token.generation
+                        && Objects.equals(permit.pluginId, token.pluginId)
+                        && isPluginEnableRequestedLocked(token.pluginId, token.generation);
+            }
+            return slot.state == RuntimeState.ACTIVE && isPluginActive(token.pluginId);
+        }
+    }
+
     public void beginPluginUnload(PluginRuntimeToken token) {
         if (token == null) return;
         PluginRuntimeToken existing = pluginUnloadPermit.get();
@@ -957,6 +1090,7 @@ public class PluginsController implements PluginsHooks {
     private void revokeRuntimeSlotLocked(RuntimeSlot slot) {
         if (slot == null) return;
         slot.state = RuntimeState.REVOKED;
+        slot.token.stopLatch.getAndSet(PluginRuntimeToken.RETIRED).countDown();
         ArrayList<RuntimeCallbackHolder> holders =
                 new ArrayList<>();
         for (WeakReference<RuntimeCallbackHolder> reference : slot.callbackHolders) {
@@ -1232,7 +1366,6 @@ public class PluginsController implements PluginsHooks {
                     && toggleGenerations.getOrDefault(pluginId, 0) == scoped.generation
                     && isPluginEnableRequestedLocked(pluginId, scoped.generation);
         }
-
         PluginInitializationToken permit = initializationPermit.get();
         if (permit != null && Objects.equals(permit.pluginId, pluginId)) {
             RuntimeSlot slot = currentRuntimeByPlugin.get(pluginId);
@@ -1241,7 +1374,6 @@ public class PluginsController implements PluginsHooks {
                     && slot.token.generation == permit.generation
                     && isPluginEnableRequestedLocked(pluginId, permit.generation);
         }
-
         if (currentRuntimeByPlugin.containsKey(pluginId)) {
             return false;
         }
@@ -1299,7 +1431,6 @@ public class PluginsController implements PluginsHooks {
         RuntimeCleanupPhase cleanupPhase27 = beginRuntimeCleanupPhase();
         Throwable cleanupBodyFailure27 = null;
         try { synchronized (generationLock(pluginId)) {
-
             if (toggleGenerations.getOrDefault(pluginId, 0) != generation) return -1;
             if (persistDisabled) {
                 cancellationGeneration = generation + 1;
@@ -1308,7 +1439,6 @@ public class PluginsController implements PluginsHooks {
                     pendingToggleState.put(pluginId, false);
                 }
             } else {
-
                 cancellationGeneration = generation;
             }
             enablingInProgress.remove(pluginId);
@@ -1394,6 +1524,9 @@ public class PluginsController implements PluginsHooks {
             setPluginEnabled(str, z, callback);
         }
         void setPluginSetting(String str, String str2, Object obj);
+        default boolean setPluginSettingChecked(String str, String str2, Object obj) {
+            return false;
+        }
         void sharePlugin(String str);
         void showInstallDialog(BaseFragment baseFragment, InstallPluginBottomSheet.PluginInstallParams pluginInstallParams);
         void shutdown(Runnable runnable);
@@ -1434,7 +1567,6 @@ public class PluginsController implements PluginsHooks {
     }
 
     public String attributePluginFromCrashStack(Thread thread, Throwable t) {
-
         return watchdog.getCrashingPluginId(thread, t);
     }
 
@@ -1502,7 +1634,6 @@ public class PluginsController implements PluginsHooks {
             BulletinFactory.of(lastFragment).createEmojiBulletin("🤷\u200d♂️", AndroidUtilities.replaceTags(LocaleController.formatString(R.string.PluginNotFound, str)).toString()).show();
             return;
         }
-
         if (!plugin.isEnabled()) {
             BulletinFactory.of(lastFragment).createSimpleBulletin(R.raw.info,
                     AndroidUtilities.replaceTags(LocaleController.formatString(R.string.NM_PluginIsDisabled, plugin.getName()))).show();
@@ -1564,8 +1695,12 @@ public class PluginsController implements PluginsHooks {
     }
 
     private DispatchQueue getOrCreatePluginsQueue() {
+        DispatchQueue queue = Utilities.pluginsQueue;
+        if (queue != null && queue.isAlive()) {
+            return queue;
+        }
         synchronized (controllerLifecycleLock) {
-            DispatchQueue queue = Utilities.pluginsQueue;
+            queue = Utilities.pluginsQueue;
             if (queue == null || !queue.isAlive()) {
                 queue = new DispatchQueue("pluginsQueue");
                 Utilities.pluginsQueue = queue;
@@ -1589,6 +1724,7 @@ public class PluginsController implements PluginsHooks {
             }
             return;
         }
+        final long attempt;
         synchronized (controllerLifecycleLock) {
             if (shutdownInProgress) {
                 shutdownCompletionCallbacks.add(
@@ -1621,7 +1757,7 @@ public class PluginsController implements PluginsHooks {
                 return;
             }
             initializationInProgress = true;
-            initializationAttempt++;
+            attempt = ++initializationAttempt;
             initializationProgressAt = SystemClock.elapsedRealtime();
             ForegroundDetector detector = ForegroundDetector.getInstance();
             if (!initializationForegroundListenerAttached && detector != null) {
@@ -1629,14 +1765,29 @@ public class PluginsController implements PluginsHooks {
                 initializationForegroundListenerAttached = true;
             }
         }
-        final long attempt;
-        synchronized (controllerLifecycleLock) {
-            attempt = initializationAttempt;
-        }
         AndroidUtilities.runOnUIThread(
                 () -> checkControllerInitializationDeadline(attempt),
                 ENGINE_INIT_TIMEOUT_MS);
 
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try {
+                AsyncTask.THREAD_POOL_EXECUTOR.execute(
+                        () -> enqueueControllerInitialization(startWithSafeMode, attempt));
+            } catch (RejectedExecutionException e) {
+                FileLog.e(e);
+                failControllerInitialization(attempt, "engine_failure");
+            }
+        } else {
+            enqueueControllerInitialization(startWithSafeMode, attempt);
+        }
+    }
+
+    private void enqueueControllerInitialization(boolean startWithSafeMode, long attempt) {
+        synchronized (controllerLifecycleLock) {
+            if (!initializationInProgress || initializationAttempt != attempt || shutdownInProgress) {
+                return;
+            }
+        }
         Runnable initializationWork =
                 () -> startControllerInitialization(
                         startWithSafeMode, attempt);
@@ -1719,7 +1870,6 @@ public class PluginsController implements PluginsHooks {
                     editor.putBoolean(PREF_PLUGIN_ENABLED_KEY_PREFIX + attributedId, false)
                             .putBoolean("plugin_crashed_" + attributedId, true);
                 }
-
                 if (!editor.commit()) throw new IllegalStateException("Cannot persist plugin recovery");
             }
             if (manual) {
@@ -1756,7 +1906,6 @@ public class PluginsController implements PluginsHooks {
         }
         try {
         NativeCrashHandler.schedulePreviousExitDiagnostics();
-
         try {
             ClassProxy.setMvelEvaluator((expression, context) -> {
                 try {
@@ -1777,9 +1926,7 @@ public class PluginsController implements PluginsHooks {
         if (this.preferences == null) {
             this.preferences = ApplicationLoader.applicationContext.getSharedPreferences("plugin_settings", 0);
         }
-
         PythonPluginsEngine.recoverInterruptedPluginUpdates(this);
-
         recoverPluginSafetyState(startWithSafeMode);
         if (AppConfig.pluginsSafeMode) {
             AndroidUtilities.runOnUIThread(() -> {
@@ -1808,7 +1955,6 @@ public class PluginsController implements PluginsHooks {
             finishInitialization.run();
             return;
         }
-
         for (PluginsEngine engine : engineSnapshot) {
             AtomicBoolean engineCompleted = new AtomicBoolean(false);
             Runnable engineDone = () -> {
@@ -1881,7 +2027,6 @@ public class PluginsController implements PluginsHooks {
             PluginCrashReports.setSafeModeReason(reason);
             AppConfig.setPluginsSafeMode(true);
         }
-
         try {
             watchdog.start();
         } catch (Throwable th) {
@@ -1940,7 +2085,6 @@ public class PluginsController implements PluginsHooks {
             }
             FileLog.e("nimarko: plugin engine shutdown timed out");
             synchronized (controllerLifecycleLock) {
-
                 shutdownRequiresProcessRestart = true;
             }
             finishControllerShutdown();
@@ -1953,7 +2097,6 @@ public class PluginsController implements PluginsHooks {
             AndroidUtilities.runOnUIThread(
                     this::finishControllerShutdown);
         };
-
         AndroidUtilities.runOnUIThread(
                 timeout, ENGINE_SHUTDOWN_TIMEOUT_MS);
         if (engineSnapshot.isEmpty()) {
@@ -2090,7 +2233,6 @@ public class PluginsController implements PluginsHooks {
             for (PendingToggleCallback pending : callbacks) {
                 if (pending == null || pending.callback == null) continue;
                 try {
-
                     pending.callback.run(null);
                 } catch (Throwable callbackFailure) {
                     FileLog.e("Plugin lifecycle callback failed",
@@ -2191,7 +2333,6 @@ public class PluginsController implements PluginsHooks {
             });
             return;
         }
-
         if (z && "NimarkoMedia".equals(str)) {
             final int specialGeneration;
             RuntimeCleanupPhase cleanupPhase29 = beginRuntimeCleanupPhase();
@@ -2217,13 +2358,11 @@ public class PluginsController implements PluginsHooks {
             if (nm != null) {
                 nm.setEnabled(false);
             }
-
             if (this.preferences != null) {
                 this.preferences.edit().putBoolean(PREF_PLUGIN_ENABLED_KEY_PREFIX + str, false).apply();
             }
             cleanupPlugin(str, getCurrentPluginRuntime(str));
             invalidateInterestedPluginsCache();
-
             enablingInProgress.remove(str);
             pendingToggleState.remove(str);
             final List<PendingToggleCallback> callbacks;
@@ -2254,7 +2393,6 @@ public class PluginsController implements PluginsHooks {
                     ).show();
                 }
             });
-
             deletePlugin(str, errStr -> {
                 deliverToggleCallbacks(
                         callbacks, false, specialGeneration,
@@ -2265,7 +2403,6 @@ public class PluginsController implements PluginsHooks {
         final Boolean prior;
         final int generation;
         final PluginCleanup immediateCleanup;
-
         RuntimeCleanupPhase cleanupPhase31 = beginRuntimeCleanupPhase();
         Throwable cleanupBodyFailure31 = null;
         try { synchronized (generationLock(str)) {
@@ -2276,10 +2413,12 @@ public class PluginsController implements PluginsHooks {
                 }
                 return;
             }
-            generation = toggleGenerations.getOrDefault(str, 0) + 1;
+            PluginRuntimeToken current = z ? getCurrentPluginRuntime(str) : null;
+            generation = current != null && isPluginRuntimeCallbackAllowed(current)
+                    ? current.getGeneration() : toggleGenerations.getOrDefault(str, 0) + 1;
             toggleGenerations.put(str, generation);
             prior = pendingToggleState.put(str, z);
-            if (callback != null) {
+            if (callback != null || pendingToggleCallbacks.containsKey(str)) {
                 pendingToggleCallbacks
                         .computeIfAbsent(str, ignored -> new CopyOnWriteArrayList<>())
                         .add(new PendingToggleCallback(
@@ -2302,7 +2441,6 @@ public class PluginsController implements PluginsHooks {
         } finally {
             cleanupPhase31.close(cleanupBodyFailure31);
         }
-
         if (!z) {
             if (this.preferences != null) {
                 this.preferences.edit()
@@ -2313,9 +2451,7 @@ public class PluginsController implements PluginsHooks {
             invalidateInterestedPluginsCache();
             notifyPluginsChanged();
         }
-
         if (prior != null) {
-
             FileLog.d("nimarko: coalesced toggle for " + str + " (target=" + z + ")");
             return;
         }
@@ -2395,7 +2531,6 @@ public class PluginsController implements PluginsHooks {
             if (!isControllerLifecycleCurrent(scheduledEpoch)) {
                 return;
             }
-
             final Boolean latest;
             final int latestGeneration;
             RuntimeCleanupPhase cleanupPhase34 = beginRuntimeCleanupPhase();
@@ -2411,7 +2546,6 @@ public class PluginsController implements PluginsHooks {
                 cleanupPhase34.close(cleanupBodyFailure34);
             }
             if (latest != null && (latest != targetState || latestGeneration != appliedGeneration)) {
-
                 FileLog.d("nimarko: reconciling toggle for " + str
                         + " (applied=" + targetState + ", latest=" + latest + ")");
                 Utilities.pluginsQueue.postRunnable(() -> runToggleLoop(
@@ -2476,12 +2610,12 @@ public class PluginsController implements PluginsHooks {
             String error) {
         if (callbacks == null || callbacks.isEmpty()) return;
         AndroidUtilities.runOnUIThread(() -> {
+            PendingToggleCallback latest = callbacks.get(callbacks.size() - 1);
             for (PendingToggleCallback pending : callbacks) {
                 if (pending == null || pending.callback == null) continue;
                 try {
-
                     pending.callback.run(
-                            pending.requestedState == finalState
+                            pending == latest && pending.requestedState == finalState
                                     && pending.generation
                                             == appliedGeneration
                                     && pending.lifecycleEpoch
@@ -2583,6 +2717,7 @@ public class PluginsController implements PluginsHooks {
                 supersededCallbacks, false, null);
         invalidateInterestedPluginsCache();
         notifyPluginsChanged();
+        scheduleRetiredPluginCleanups(cleanup.runtimeToken);
         return preferenceSaved;
     }
 
@@ -2649,6 +2784,7 @@ public class PluginsController implements PluginsHooks {
                 supersededCallbacks, false, null);
         invalidateInterestedPluginsCache();
         notifyPluginsChanged();
+        scheduleRetiredPluginCleanups(cleanup.runtimeToken);
         if (!preferenceSaved) {
             FileLog.w("Frozen plugin disable preference was not persisted; "
                     + "durable delete recovery will still remove "
@@ -2682,7 +2818,6 @@ public class PluginsController implements PluginsHooks {
         RuntimeCleanupPhase cleanupPhase39 = beginRuntimeCleanupPhase();
         Throwable cleanupBodyFailure39 = null;
         try { synchronized (generationLock(str)) {
-
             try {
                 deletionPrepared =
                         PythonPluginsEngine.prepareDurablePluginDeletion(
@@ -2753,7 +2888,6 @@ public class PluginsController implements PluginsHooks {
         try { synchronized (generationLock(str)) {
             if (runtimeToken == null
                     && currentRuntimeByPlugin.get(str) != null) {
-
                 FileLog.w("Skipped tokenless cleanup for exact runtime "
                         + currentRuntimeByPlugin.get(str).token);
                 return;
@@ -2772,6 +2906,9 @@ public class PluginsController implements PluginsHooks {
             cleanupPhase40.close(cleanupBodyFailure40);
         }
         finishPluginDeactivation(cleanup);
+        if (runtimeToken != null && runtimeToken.equals(captureCurrentPluginRuntime())) {
+            scheduleRetiredPluginCleanups(runtimeToken);
+        }
     }
 
     private PluginCleanup detachPluginRuntimeLocked(String str) {
@@ -2780,7 +2917,6 @@ public class PluginsController implements PluginsHooks {
 
     private PluginCleanup detachPluginRuntimeLocked(
             String str, PluginRuntimeToken runtimeToken) {
-
         RuntimeSlot currentSlot = currentRuntimeByPlugin.get(str);
         boolean ownsCurrent = runtimeToken == null
                 || (currentSlot != null && currentSlot.token.equals(runtimeToken));
@@ -2854,7 +2990,6 @@ public class PluginsController implements PluginsHooks {
         }
         IntentsController.getInstance()
                 .removeIntentHooksByPluginId(str, detachToken);
-
         PluginRuntimeToken delayedCleanupToken = detachToken;
         return new PluginCleanup(str, delayedCleanupToken, quiescenceToken,
                 detachedHooks, settingsDetached, menuItemsDetached, true);
@@ -2905,7 +3040,6 @@ public class PluginsController implements PluginsHooks {
         }
         if (cleanup.cleanPythonRegistries) {
             runWhenPluginRuntimeQuiescent(cleanup.quiescenceToken, () -> {
-
                 pluginRegistryCleanupQueue.postRunnable(
                         () -> cleanupPythonRegistries(cleanup));
             });
@@ -2928,7 +3062,6 @@ public class PluginsController implements PluginsHooks {
 
     private void cleanupPythonRegistries(PluginCleanup cleanup) {
         try {
-
             if (cleanup.runtimeToken == null
                     && getCurrentPluginRuntime(cleanup.pluginId) != null) {
                 FileLog.d("Skipped stale broad Python cleanup for active plugin "
@@ -2983,7 +3116,6 @@ public class PluginsController implements PluginsHooks {
             return;
         }
         File file = new File(pluginInstallParams.filePath);
-
         if (MediaControllerExt.isNimarkoMediaPluginFile(file)) {
             BulletinFactory.of(baseFragment)
                     .createSimpleBulletin(R.raw.info,
@@ -2991,7 +3123,6 @@ public class PluginsController implements PluginsHooks {
                     .show();
             return;
         }
-
         if (BannerController.isBannerPluginFile(file)) {
             BulletinFactory.of(baseFragment)
                     .createSimpleBulletin(R.raw.info,
@@ -2999,8 +3130,7 @@ public class PluginsController implements PluginsHooks {
                     .show();
             return;
         }
-
-        if (WsBypassCore.isWsBypassPluginFile(file)) {
+        if (ClientRelays.isLegacyPlugin(file)) {
             BulletinFactory.of(baseFragment)
                     .createSimpleBulletin(R.raw.info,
                             AndroidUtilities.replaceTags(LocaleController.getString(R.string.NM_WSBypassBuiltIn)))
@@ -3011,7 +3141,6 @@ public class PluginsController implements PluginsHooks {
             BulletinFactory.of(baseFragment).createSimpleBulletin(R.raw.error, AndroidUtilities.replaceTags(LocaleController.formatString(R.string.PluginNotEnabled, file.getName())), LocaleController.getString(R.string.Enable), 2750, () -> baseFragment.presentFragment(new PluginsActivity())).show();
             return;
         }
-
         if (AppConfig.pluginsSafeMode) {
             BulletinFactory.of(baseFragment).createSimpleBulletin(R.raw.error,
                     AndroidUtilities.replaceTags(
@@ -3020,13 +3149,403 @@ public class PluginsController implements PluginsHooks {
         }
         PluginsEngine pluginEngine = getPluginEngine(file);
         if (pluginEngine == null) {
-
             BulletinFactory.of(baseFragment).createSimpleBulletin(R.raw.error,
                     AndroidUtilities.replaceTags(
                             LocaleController.getString(R.string.NM_AddPluginFailed))).show();
             return;
         }
         pluginEngine.showInstallDialog(baseFragment, pluginInstallParams);
+    }
+
+    public enum PluginSettingsUiResult {
+        APPLIED,
+        STALE,
+        FAILED
+    }
+
+    public static final class PluginSettingsUiSource implements PluginUiRegistry.RuntimeOwnedUi {
+        private final PluginsController controller;
+        private final String pluginId;
+        private final PluginRuntimeToken runtimeToken;
+        private final boolean root;
+        private volatile Supplier<List<SettingItem>> refresher;
+        private volatile List<SettingItem> definitions;
+        private volatile Set<SettingItem> rootDefinitions;
+        private volatile boolean cleared;
+
+        private PluginSettingsUiSource(PluginsController controller, String pluginId,
+                PluginRuntimeToken runtimeToken, List<SettingItem> definitions,
+                Supplier<List<SettingItem>> refresher) {
+            this.controller = controller;
+            this.pluginId = pluginId;
+            this.runtimeToken = runtimeToken;
+            List<SettingItem> registered = TextUtils.isEmpty(pluginId)
+                    ? null : controller.settings.get(pluginId);
+            Set<SettingItem> registeredDefinitions = Collections.newSetFromMap(new IdentityHashMap<>());
+            if (refresher == null && definitions != null && registered != null) {
+                for (SettingItem item : definitions) {
+                    if (pluginSettingsUiKey(item) == null) continue;
+                    for (SettingItem candidate : registered) {
+                        if (candidate == item) { registeredDefinitions.add(item); break; }
+                    }
+                }
+            }
+            root = refresher == null && definitions == null;
+            rootDefinitions = registeredDefinitions;
+            this.definitions = root ? null : definitions;
+            this.refresher = root ? null : refresher;
+        }
+
+        private boolean isCurrent() {
+            return !cleared && runtimeToken != null
+                    && Objects.equals(pluginId, runtimeToken.getPluginId())
+                    && controller.getPluginRuntimeTaskDecision(runtimeToken) == RUNTIME_TASK_RUN;
+        }
+
+        public List<SettingItem> getDefinitions() {
+            if (!isCurrent()) return Collections.emptyList();
+            List<SettingItem> registered = runtimeToken.equals(controller.settingsRuntimeTokens.get(pluginId))
+                    ? controller.settings.get(pluginId) : null;
+            if (root) return registered;
+            List<SettingItem> current = definitions;
+            Set<SettingItem> fromRoot = rootDefinitions;
+            if (current == null || fromRoot.isEmpty()) return current;
+            ArrayList<SettingItem> result = new ArrayList<>(current.size());
+            for (SettingItem item : current) {
+                if (!fromRoot.contains(item)) {
+                    result.add(item);
+                } else {
+                    SettingItem replacement = findPluginSettingsUiDefinition(registered, runtimeToken,
+                            pluginSettingsUiKey(item), item.type, pluginSettingsUiClass(item));
+                    if (replacement != null) result.add(replacement);
+                }
+            }
+            return result;
+        }
+
+        private boolean publish(List<SettingItem> next) {
+            boolean rejected;
+            synchronized (this) {
+                rejected = cleared || root;
+                if (!rejected) definitions = next;
+            }
+            if (rejected) { clearOwnedDefinitions(next); return false; }
+            return true;
+        }
+
+        private synchronized void discard() {
+            cleared = true;
+            definitions = null;
+            refresher = null;
+            rootDefinitions = Collections.emptySet();
+        }
+
+        private void clearOwnedDefinitions(List<SettingItem> items) {
+            if (items == null) return;
+            for (SettingItem item : items) {
+                if (item != null && Objects.equals(runtimeToken, item.runtimeToken)) {
+                    try {
+                        item.clearPythonReferences();
+                    } catch (Throwable failure) {
+                        FileLog.e("Unable to clear plugin settings UI definition", failure);
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void clearPluginUiReferences(PluginRuntimeToken ownerToken) {
+            List<SettingItem> previous;
+            synchronized (this) {
+                if (!Objects.equals(runtimeToken, ownerToken) || cleared) return;
+                cleared = true;
+                previous = definitions;
+                definitions = null;
+                refresher = null;
+                rootDefinitions = Collections.emptySet();
+            }
+            clearOwnedDefinitions(previous);
+        }
+    }
+
+    public static final class PluginSettingsUiEdit {
+        private final PluginSettingsUiSource source;
+        private final long revision;
+        private final String key;
+        private final String type;
+        private final Class<?> definitionClass;
+        private final String[] selectorItems;
+
+        private PluginSettingsUiEdit(PluginSettingsUiSource source, long revision, SettingItem item) {
+            this.source = source;
+            this.revision = revision;
+            key = pluginSettingsUiKey(item);
+            type = item.type;
+            definitionClass = pluginSettingsUiClass(item);
+            selectorItems = item instanceof SelectorSetting && ((SelectorSetting) item).items != null
+                    ? ((SelectorSetting) item).items.clone() : null;
+        }
+
+        public long getRevision() {
+            return revision;
+        }
+
+        public String[] getSelectorItems() {
+            return selectorItems == null ? null : selectorItems.clone();
+        }
+    }
+
+    private static String pluginSettingsUiKey(SettingItem item) {
+        if (item instanceof EditTextSetting) return ((EditTextSetting) item).key;
+        if (item instanceof InputSetting) return ((InputSetting) item).key;
+        if (item instanceof SelectorSetting) return ((SelectorSetting) item).key;
+        if (item instanceof SwitchSetting) return ((SwitchSetting) item).key;
+        return null;
+    }
+
+    private static Class<?> pluginSettingsUiClass(SettingItem item) {
+        if (item instanceof EditTextSetting) return EditTextSetting.class;
+        if (item instanceof InputSetting) return InputSetting.class;
+        if (item instanceof SelectorSetting) return SelectorSetting.class;
+        if (item instanceof SwitchSetting) return SwitchSetting.class;
+        return null;
+    }
+
+    private PluginRuntimeToken pluginSettingsUiCaller() {
+        PluginRuntimeToken caller = captureCurrentPluginRuntime();
+        return caller != null ? caller : pluginWorkerRuntime.get();
+    }
+
+    private boolean isPluginSettingsUiCaller(PluginSettingsUiSource source) {
+        PluginRuntimeToken caller = pluginSettingsUiCaller();
+        return source != null && source.controller == this
+                && (caller == null || caller.equals(source.runtimeToken));
+    }
+
+    public PluginSettingsUiSource createPluginSettingsUiSource(String pluginId,
+            PluginRuntimeToken runtimeToken, List<SettingItem> definitions,
+            Supplier<List<SettingItem>> refresher) {
+        PluginSettingsUiSource source = new PluginSettingsUiSource(
+                this, pluginId, runtimeToken, definitions, refresher);
+        if (!isPluginSettingsUiCaller(source) || runtimeToken == null
+                || !Objects.equals(pluginId, runtimeToken.getPluginId())) {
+            source.discard();
+        } else if (!source.isCurrent()) {
+            source.clearPluginUiReferences(runtimeToken);
+        } else {
+            PluginUiRegistry.trackRuntimeOwnedUi(runtimeToken, source);
+        }
+        return source;
+    }
+
+    public long getPluginSettingsUiRevision(String pluginId) {
+        if (TextUtils.isEmpty(pluginId)) return -1;
+        return settingsUiRevisions.computeIfAbsent(pluginId, ignored -> new AtomicLong()).get();
+    }
+
+    public long getCompletedPluginSettingsUiResetRevision(String pluginId) {
+        return TextUtils.isEmpty(pluginId) ? -1 : settingsUiCompletedResets.getOrDefault(pluginId, 0L);
+    }
+
+    public PluginSettingsUiEdit capturePluginSettingsUiEdit(
+            PluginSettingsUiSource source, SettingItem item) {
+        if (!isPluginSettingsUiCaller(source) || !source.isCurrent() || item == null
+                || !source.runtimeToken.equals(item.runtimeToken)
+                || TextUtils.isEmpty(item.type) || TextUtils.isEmpty(pluginSettingsUiKey(item))) return null;
+        return new PluginSettingsUiEdit(source, getPluginSettingsUiRevision(source.pluginId), item);
+    }
+
+    public boolean isPluginSettingsUiEditCurrent(PluginSettingsUiEdit edit) {
+        return edit != null && edit.source.controller == this && edit.source.isCurrent()
+                && edit.revision == getPluginSettingsUiRevision(edit.source.pluginId);
+    }
+
+    public boolean refreshPluginSettingsUiSource(PluginSettingsUiSource source) {
+        if (!isPluginSettingsUiCaller(source) || !source.isCurrent()) return false;
+        Supplier<List<SettingItem>> refresher = source.refresher;
+        if (refresher == null) return true;
+        if (!enterPluginRuntime(source.runtimeToken)) return false;
+        boolean started = false;
+        try {
+            watchdog.onPluginExecutionStarted(source.pluginId);
+            started = true;
+            List<SettingItem> next = refresher.get();
+            if (!source.isCurrent()) {
+                source.clearOwnedDefinitions(next);
+                return false;
+            }
+            return next == null ? source.getDefinitions() != null : source.publish(next);
+        } catch (RuntimeException | Error failure) {
+            watchdog.onPluginExecutionFailed(source.pluginId, failure);
+            throw failure;
+        } finally {
+            try {
+                if (started) watchdog.onPluginExecutionFinished(source.pluginId);
+            } finally {
+                exitPluginRuntime(source.runtimeToken);
+            }
+        }
+    }
+
+    private SettingItem resolvePluginSettingsUiEdit(PluginSettingsUiEdit edit) {
+        return findPluginSettingsUiDefinition(edit.source.getDefinitions(), edit.source.runtimeToken,
+                edit.key, edit.type, edit.definitionClass);
+    }
+
+    private static SettingItem findPluginSettingsUiDefinition(List<SettingItem> definitions,
+            PluginRuntimeToken runtimeToken, String key, String type, Class<?> definitionClass) {
+        if (definitions == null || definitionClass == null) return null;
+        SettingItem found = null;
+        for (SettingItem item : definitions) {
+            if (item != null && definitionClass.isInstance(item)
+                    && Objects.equals(runtimeToken, item.runtimeToken)
+                    && Objects.equals(type, item.type)
+                    && Objects.equals(key, pluginSettingsUiKey(item))) {
+                if (found != null) return null;
+                found = item;
+            }
+        }
+        return found;
+    }
+
+    private void completePluginSettingsUiAction(Utilities.Callback<PluginSettingsUiResult> callback,
+            PluginSettingsUiResult result, PluginRuntimeToken caller) {
+        if (callback == null) return;
+        AndroidUtilities.runOnUIThread(() -> {
+            if (caller != null && (getPluginRuntimeTaskDecision(caller) != RUNTIME_TASK_RUN
+                    || !enterPluginRuntime(caller))) return;
+            try {
+                callback.run(result);
+            } finally {
+                if (caller != null) exitPluginRuntime(caller);
+            }
+        });
+    }
+
+    private boolean postPluginSettingsUiTask(Runnable task) {
+        try {
+            return Utilities.pluginsQueue.postRunnable(task);
+        } catch (RuntimeException failure) {
+            FileLog.e("Unable to queue plugin settings UI operation", failure);
+            return false;
+        }
+    }
+
+    public void applyPluginSettingsUiEdit(PluginSettingsUiEdit edit, Object value,
+            Utilities.Callback<PluginSettingsUiResult> callback) {
+        PluginRuntimeToken caller = pluginSettingsUiCaller();
+        if (edit == null || !isPluginSettingsUiCaller(edit.source)) {
+            completePluginSettingsUiAction(callback, PluginSettingsUiResult.STALE, caller);
+            return;
+        }
+        boolean posted = postPluginSettingsUiTask(() -> {
+            PluginSettingsUiResult result = PluginSettingsUiResult.STALE;
+            PluginSettingsUiSource source = edit.source;
+            boolean entered = false;
+            boolean started = false;
+            try {
+                if (!isPluginSettingsUiEditCurrent(edit) || !refreshPluginSettingsUiSource(source)
+                        || !isPluginSettingsUiEditCurrent(edit)) return;
+                entered = enterPluginRuntime(source.runtimeToken);
+                if (!entered) return;
+                watchdog.onPluginExecutionStarted(source.pluginId);
+                started = true;
+                SettingItem item = resolvePluginSettingsUiEdit(edit);
+                if (item == null) return;
+                PyObject onChange;
+                Object savedValue = value;
+                if (item instanceof SelectorSetting) {
+                    SelectorSetting selector = (SelectorSetting) item;
+                    if (!(value instanceof Integer) || selector.items == null
+                            || !Arrays.equals(edit.selectorItems, selector.items)
+                            || (Integer) value < 0 || (Integer) value >= selector.items.length) return;
+                    onChange = selector.onChangeCallback;
+                } else if (item instanceof EditTextSetting) {
+                    if (!(value instanceof String)) return;
+                    EditTextSetting text = (EditTextSetting) item;
+                    if (text.maxLength > 0 && ((String) value).length() > text.maxLength) {
+                        String stringValue = (String) value;
+                        int end = text.maxLength;
+                        if (end > 0 && Character.isHighSurrogate(stringValue.charAt(end - 1))
+                                && Character.isLowSurrogate(stringValue.charAt(end))) end--;
+                        savedValue = stringValue.substring(0, end);
+                    }
+                    onChange = text.onChangeCallback;
+                } else if (item instanceof InputSetting) {
+                    if (!(value instanceof String)) return;
+                    onChange = ((InputSetting) item).onChangeCallback;
+                } else if (item instanceof SwitchSetting) {
+                    if (!(value instanceof Boolean)) return;
+                    onChange = ((SwitchSetting) item).onChangeCallback;
+                } else return;
+                PluginsEngine engine = getPluginEngine(source.pluginId);
+                if (engine == null || getPluginRuntimeTaskDecision(source.runtimeToken) != RUNTIME_TASK_RUN) return;
+                if (!engine.setPluginSettingChecked(source.pluginId, edit.key, savedValue)) {
+                    result = PluginSettingsUiResult.FAILED;
+                    return;
+                }
+                loadPluginSettings(source.pluginId, source.runtimeToken.getGeneration());
+                if (getPluginRuntimeTaskDecision(source.runtimeToken) != RUNTIME_TASK_RUN) return;
+                if (onChange != null) onChange.call(savedValue);
+                result = PluginSettingsUiResult.APPLIED;
+            } catch (Throwable failure) {
+                result = PluginSettingsUiResult.FAILED;
+                if (started) watchdog.onPluginExecutionFailed(source.pluginId, failure);
+                FileLog.e("Plugin settings UI change failed: " + source.pluginId + "/" + edit.key, failure);
+                if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
+                if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;
+                if (failure instanceof LinkageError) throw (LinkageError) failure;
+            } finally {
+                try {
+                    if (started) watchdog.onPluginExecutionFinished(source.pluginId);
+                } finally {
+                    if (entered) exitPluginRuntime(source.runtimeToken);
+                }
+                completePluginSettingsUiAction(callback, result, caller);
+            }
+        });
+        if (!posted) completePluginSettingsUiAction(callback, PluginSettingsUiResult.FAILED, caller);
+    }
+
+    public long resetPluginSettingsUi(PluginSettingsUiSource source,
+            Utilities.Callback<PluginSettingsUiResult> callback) {
+        PluginRuntimeToken caller = pluginSettingsUiCaller();
+        if (!isPluginSettingsUiCaller(source) || !source.isCurrent()) {
+            completePluginSettingsUiAction(callback, PluginSettingsUiResult.STALE, caller);
+            return -1;
+        }
+        long revision = settingsUiRevisions.computeIfAbsent(source.pluginId,
+                ignored -> new AtomicLong()).incrementAndGet();
+        boolean posted = postPluginSettingsUiTask(() -> {
+            PluginSettingsUiResult result = PluginSettingsUiResult.STALE;
+            boolean entered = false;
+            try {
+                if (!source.isCurrent() || revision != getPluginSettingsUiRevision(source.pluginId)) return;
+                entered = enterPluginRuntime(source.runtimeToken);
+                if (!entered) return;
+                if (!clearPluginSettingsPreferences(source.pluginId, false)) {
+                    result = PluginSettingsUiResult.FAILED;
+                    return;
+                }
+                pluginSettingsLoadTask(source.pluginId, source.runtimeToken.getGeneration()).run();
+                result = PluginSettingsUiResult.APPLIED;
+            } catch (Throwable failure) {
+                result = PluginSettingsUiResult.FAILED;
+                FileLog.e("Plugin settings UI reset failed: " + source.pluginId, failure);
+                if (failure instanceof VirtualMachineError) throw (VirtualMachineError) failure;
+                if (failure instanceof ThreadDeath) throw (ThreadDeath) failure;
+                if (failure instanceof LinkageError) throw (LinkageError) failure;
+            } finally {
+                if (entered) exitPluginRuntime(source.runtimeToken);
+                settingsUiCompletedResets.merge(source.pluginId, revision, Math::max);
+                completePluginSettingsUiAction(callback, result, caller);
+            }
+        });
+        if (!posted) {
+            settingsUiCompletedResets.merge(source.pluginId, revision, Math::max);
+            completePluginSettingsUiAction(callback, PluginSettingsUiResult.FAILED, caller);
+        }
+        return revision;
     }
 
     public void loadPluginSettings() {
@@ -3050,7 +3569,11 @@ public class PluginsController implements PluginsHooks {
 
     public void loadPluginSettings(final String str, final int generation) {
         if (TextUtils.isEmpty(str)) return;
-        Utilities.pluginsQueue.postRunnable(() -> {
+        Utilities.pluginsQueue.postRunnable(pluginSettingsLoadTask(str, generation));
+    }
+
+    private Runnable pluginSettingsLoadTask(final String str, final int generation) {
+        return () -> {
             try {
                 PluginsEngine pluginEngine = getPluginEngine(str);
                 if (pluginEngine == null) {
@@ -3103,7 +3626,7 @@ public class PluginsController implements PluginsHooks {
                 FileLog.e(th);
                 invalidatePluginSettings(str, generation);
             }
-        });
+        };
     }
 
     public boolean hasPluginSettings(String str) {
@@ -3351,7 +3874,6 @@ public class PluginsController implements PluginsHooks {
         if (TextUtils.isEmpty(str) || pyObject == null) return null;
         if (!isPluginEngineAvailable()) return null;
         try {
-
             final MenuItemRecord menuItemRecord = new MenuItemRecord(str, pyObject);
             if (menuItemRecord.menuType == null) {
                 return null;
@@ -3373,7 +3895,6 @@ public class PluginsController implements PluginsHooks {
                 }
                 this.menuItemsById.put(
                         menuItemRecord.itemId, menuItemRecord);
-
                 for (Map.Entry<String, CopyOnWriteArrayList<MenuItemRecord>>
                         entry : this.menuItemsByMenuType.entrySet()) {
                     CopyOnWriteArrayList<MenuItemRecord> oldItems =
@@ -3411,7 +3932,6 @@ public class PluginsController implements PluginsHooks {
             AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance().postNotificationNameOnUIThread(NotificationCenter.pluginMenuItemsUpdated));
             return menuItemRecord.itemId;
         } catch (Exception e) {
-
             FileLog.d("nimarko: addMenuItem failed for plugin " + str + ": " + e);
         }
         return null;
@@ -3559,7 +4079,6 @@ public class PluginsController implements PluginsHooks {
         }
         final long epoch = getControllerLifecycleEpoch();
         final Runnable dispatch = () -> {
-
             if (!AppConfig.pluginsEngine || AppConfig.pluginsSafeMode
                     || !isInitialized() || epoch != getControllerLifecycleEpoch()
                     || !isPluginEngineAvailable()) {
@@ -3592,10 +4111,10 @@ public class PluginsController implements PluginsHooks {
     }
 
     private void deliverAppEvent(String str) {
-            FileLog.d("Execute scripts on app event " + str);
-            engines.values().forEach(engine -> {
-                try { engine.executeOnAppEvent(str); } catch (Throwable t) { FileLog.e(t); }
-            });
+        FileLog.d("Execute scripts on app event " + str);
+        engines.values().forEach(engine -> {
+            try { engine.executeOnAppEvent(str); } catch (Throwable t) { FileLog.e(t); }
+        });
     }
 
     private void invalidateInterestedPluginsCache() {
@@ -3680,7 +4199,6 @@ public class PluginsController implements PluginsHooks {
                                                         entry.getKey()
                                                                 .pluginId))
                         .map(Map.Entry::getKey)
-
                         .filter(this::isInterestedPluginKnown)
                         .collect(Collectors.toList());
             }
@@ -3912,7 +4430,7 @@ public class PluginsController implements PluginsHooks {
             app.nimarkogram.messenger.badges.BadgePluginOwners.install(
                     new app.nimarkogram.messenger.badges.BadgePluginOwners.Resolver() {
                         @Override public app.nimarkogram.messenger.badges.BadgePluginOwners.Owner capture() {
-                            PluginRuntimeToken token = INSTANCE.captureCurrentPluginRuntime();
+                            PluginRuntimeToken token = INSTANCE.captureBadgePluginRuntime();
                             if (token == null) return null;
                             RuntimeSlot slot = INSTANCE.currentRuntimeByPlugin.get(token.pluginId);
                             if (slot == null || slot.state == RuntimeState.REVOKED || !slot.token.equals(token)

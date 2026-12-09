@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 package org.telegram.ui;
 
 import android.animation.Animator;
@@ -46,14 +45,14 @@ import org.telegram.ui.Components.RecyclerListView;
 import org.telegram.ui.Components.ScrollSlidingTextTabStrip;
 
 import java.util.ArrayList;
-
 import java.util.HashSet;
+
 public class DialogOrContactPickerActivity extends BaseFragment {
 
     private static class ViewPage extends FrameLayout {
         private BaseFragment parentFragment;
         private FrameLayout fragmentView;
-        private ActionBar actionBar;
+        private View header;
         private RecyclerListView listView;
         private RecyclerListView listView2;
         private int selectedType;
@@ -146,7 +145,8 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             @Override
             public void onSearchExpand() {
                 dialogsActivity.getActionBar().openSearchField("", false);
-                contactsActivity.getActionBar().openSearchField("", false);
+                contactsActivity.getSimpleActionBar().openSearchField(false, false);
+                contactsActivity.getSimpleActionBar().setSearchFieldText("");
                 searchItem.getSearchField().requestFocus();
 
             }
@@ -154,13 +154,13 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             @Override
             public void onSearchCollapse() {
                 dialogsActivity.getActionBar().closeSearchField(false);
-                contactsActivity.getActionBar().closeSearchField(false);
+                contactsActivity.getSimpleActionBar().closeSearchField(false);
             }
 
             @Override
             public void onTextChanged(EditText editText) {
                 dialogsActivity.getActionBar().setSearchFieldText(editText.getText().toString());
-                contactsActivity.getActionBar().setSearchFieldText(editText.getText().toString());
+                contactsActivity.getSimpleActionBar().setSearchFieldText(editText.getText().toString());
             }
         });
         searchItem.setSearchFieldHint(LocaleController.getString(R.string.Search));
@@ -259,12 +259,14 @@ public class DialogOrContactPickerActivity extends BaseFragment {
                         continue;
                     }
                     if (viewPages[a].listView != null) {
-                        viewPages[a].listView.setPadding(0, actionBarHeight, 0, 0);
+                        final int marginTop = ((MarginLayoutParams) viewPages[a].listView.getLayoutParams()).topMargin;
+                        viewPages[a].listView.setPadding(0, actionBarHeight - marginTop, 0, 0);
                     }
                     if (viewPages[a].listView2 != null) {
                         viewPages[a].listView2.setPadding(0, actionBarHeight, 0, 0);
                     }
                 }
+                dialogsActivity.setSearchPagesHeaderHeight(actionBarHeight);
                 globalIgnoreLayout = false;
 
                 int childCount = getChildCount();
@@ -508,11 +510,13 @@ public class DialogOrContactPickerActivity extends BaseFragment {
             }
             viewPages[a].listView.setScrollingTouchSlop(RecyclerView.TOUCH_SLOP_PAGING);
             viewPages[a].fragmentView = (FrameLayout) viewPages[a].parentFragment.getFragmentView();
-            viewPages[a].actionBar = viewPages[a].parentFragment.getActionBar();
+            viewPages[a].header = viewPages[a].parentFragment.getActionBar() != null ? viewPages[a].parentFragment.getActionBar() : viewPages[a].parentFragment.getSimpleActionBar();
             viewPages[a].addView(viewPages[a].fragmentView, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.MATCH_PARENT));
-            AndroidUtilities.removeFromParent(viewPages[a].actionBar);
-            viewPages[a].addView(viewPages[a].actionBar, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
-            viewPages[a].actionBar.setVisibility(View.GONE);
+            if (viewPages[a].header != null) {
+                AndroidUtilities.removeFromParent(viewPages[a].header);
+                viewPages[a].addView(viewPages[a].header, LayoutHelper.createFrame(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                viewPages[a].header.setVisibility(View.GONE);
+            }
 
             for (int i = 0; i < 2; i++) {
                 RecyclerListView listView = i == 0 ? viewPages[a].listView : viewPages[a].listView2;
@@ -699,6 +703,7 @@ public class DialogOrContactPickerActivity extends BaseFragment {
 
         return arrayList;
     }
+
     @Override
     public void addThemeColorKeys(HashSet<Integer> keys) {
         super.addThemeColorKeys(keys);

@@ -49,6 +49,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
+import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.UserConfig;
 import org.telegram.messenger.UserObject;
 import org.telegram.messenger.Utilities;
@@ -68,9 +69,11 @@ import org.telegram.ui.Components.ColoredImageSpan;
 import org.telegram.ui.Components.CombinedDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.Forum.ForumUtilities;
+import org.telegram.ui.Components.MessagePreviewCrossfade;
 import org.telegram.ui.Components.PhotoBubbleClip;
 import org.telegram.ui.Components.Premium.PremiumGradient;
 import org.telegram.ui.Components.RecyclerListView;
+import org.telegram.ui.Components.ScamDrawable;
 import org.telegram.ui.Components.Text;
 import org.telegram.ui.FilterCreateActivity;
 import org.telegram.ui.NotificationsSettingsActivity;
@@ -136,6 +139,7 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
 
     private boolean drawCheck;
     private boolean drawPremium;
+    private boolean drawSpam;
 
     private boolean showPremiumBlocked;
     private final AnimatedFloat premiumBlockedT = new AnimatedFloat(this, 0, 350, CubicBezierInterpolator.EASE_OUT_QUINT);
@@ -146,6 +150,11 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
 
     private int statusLeft;
     private StaticLayout statusLayout;
+    private CharSequence statusContent;
+    private final MessagePreviewCrossfade statusCrossfade = new MessagePreviewCrossfade(this);
+    private boolean statusPresented;
+    private boolean updatingColors;
+    private float presentedStatusProgress = 1f;
     private AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable botVerificationDrawable;
     private AnimatedEmojiDrawable.SwapAnimatedEmojiDrawable statusDrawable;
     private boolean statusBound;
@@ -241,6 +250,7 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
                 || object instanceof TLRPC.Chat && chat != null && ((TLRPC.Chat) object).id == chat.id;
         final boolean sameEncryptedChat = encryptedChat == null ? ec == null : ec != null && encryptedChat.id == ec.id;
         if (!samePeer || !sameEncryptedChat || savedMessages != saved) {
+            resetStatusTransition();
             statusBound = false;
             statusDrawable.set((Drawable) null, false);
             statusDrawable.resetAnimation();
@@ -371,6 +381,7 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
 
     @Override
     protected void onDetachedFromWindow() {
+        resetStatusTransition();
         super.onDetachedFromWindow();
         avatarImage.onDetachedFromWindow();
         NotificationCenter.getGlobalInstance().removeObserver(this, NotificationCenter.emojiLoaded);
@@ -461,12 +472,17 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
     }
 
     public void buildLayout() {
+        final StaticLayout previousStatusLayout = statusLayout;
+        final int previousStatusLeft = statusLeft + sublabelOffsetX;
+        final int previousStatusTop = dp(callCellStyle ? 35 : 33) + sublabelOffsetY;
+        final CharSequence previousStatus = statusContent;
         CharSequence nameString = null;
         TextPaint currentNamePaint;
 
         drawNameLock = false;
         drawCheck = false;
         drawPremium = false;
+        drawSpam = false;
 
         if (encryptedChat != null) {
             drawNameLock = true;
@@ -503,10 +519,14 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
                 nameLeft = dp(11);
             }
             nameLockTop = dp(21);
-            drawCheck = user.verified;
+            drawSpam = isSpamMarked(user);
+            drawCheck = !drawSpam && user.verified;
 
-            drawPremium = !savedMessages && MessagesController.getInstance(currentAccount).isPremiumUser(user) && !app.nimarkogram.messenger.AppConfig.disablePremiumStatuses;
+            drawPremium = !drawSpam && !savedMessages && MessagesController.getInstance(currentAccount).isPremiumUser(user) && !app.nimarkogram.messenger.AppConfig.disablePremiumStatuses;
             updateStatus(drawCheck, user, null, !drawCheck);
+            if (drawSpam) {
+                Theme.dialogs_spamDrawable.checkText();
+            }
         } else if (contact != null) {
             dialog_id = 0;
             if (!LocaleController.isRTL) {
@@ -669,6 +689,13 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
                 nameWidth -= statusDrawable.getIntrinsicWidth();
             }
         }
+        if (drawSpam) {
+            final int w = dp(6) + Theme.dialogs_spamDrawable.getIntrinsicWidth();
+            nameWidth -= w;
+            if (LocaleController.isRTL) {
+                nameLeft += w;
+            }
+        }
 
         if (nameWidth < 0) {
             nameWidth = 0;
@@ -759,7 +786,7 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
 
         if (!TextUtils.isEmpty(statusString)) {
             CharSequence statusStringFinal = TextUtils.ellipsize(statusString, currentStatusPaint, statusWidth - dp(12), TextUtils.TruncateAt.END);
-            statusLayout = new StaticLayout(statusStringFinal, currentStatusPaint, statusWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
+            statusLayout = new StaticLayout(statusStringFinal, new TextPaint(currentStatusPaint), statusWidth, Layout.Alignment.ALIGN_NORMAL, 1.0f, 0.0f, false);
             nameTop = dp(9);
             nameLockTop -= dp(10);
         } else {
@@ -825,6 +852,56 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
             nameLeft += dp(1);
             nameTop += dp(1);
         }
+        updateStatusTransition(previousStatusLayout, previousStatusLeft, previousStatusTop, previousStatus, statusString);
+    }
+
+    private void updateStatusTransition(StaticLayout previousStatusLayout, int previousStatusLeft,
+            int previousStatusTop, CharSequence previousStatus, CharSequence nextStatus) {
+        statusContent = nextStatus == null ? "" : TextUtils.stringOrSpannedString(nextStatus);
+        final boolean statusChanged = !TextUtils.equals(previousStatus, statusContent)
+                || previousStatusLayout != null && statusLayout != null
+                && previousStatusLayout.getPaint().getColor() != statusLayout.getPaint().getColor();
+        if (statusChanged && !updatingColors && statusPresented && isStatusPresentationVisible()
+                && SharedConfig.animationsEnabled()) {
+            statusCrossfade.capture(canvas -> {
+                if (previousStatusLayout == null) return;
+                final int save = canvas.save();
+                canvas.translate(previousStatusLeft, previousStatusTop);
+                previousStatusLayout.draw(canvas);
+                canvas.restoreToCount(save);
+            }, true, presentedStatusProgress);
+            presentedStatusProgress = statusCrossfade.getProgress();
+        } else if (statusChanged || updatingColors || !SharedConfig.animationsEnabled()) {
+            resetStatusTransition();
+        }
+    }
+
+    private boolean isStatusPresentationVisible() {
+        if (!isAttachedToWindow() || !isLaidOut() || !hasWindowFocus()
+                || app.nimarkogram.messenger.utils.UiAnimationClock.isPaused()) return false;
+        for (android.view.View view = this; view != null;
+                view = view.getParent() instanceof android.view.View ? (android.view.View) view.getParent() : null) {
+            if (view.getVisibility() != VISIBLE || view.getAlpha() <= 0f) return false;
+        }
+        return true;
+    }
+
+    private void resetStatusTransition() {
+        statusCrossfade.finish();
+        statusPresented = false;
+        presentedStatusProgress = 1f;
+    }
+
+    private void drawStatusText(Canvas canvas) {
+        if (statusLayout == null) return;
+        final int save = canvas.save();
+        canvas.translate(statusLeft + sublabelOffsetX, dp(callCellStyle ? 35 : 33) + sublabelOffsetY);
+        statusLayout.draw(canvas);
+        canvas.restoreToCount(save);
+    }
+
+    private boolean isSpamMarked(TLRPC.User user) {
+        return user != null && encryptedChat == null && !savedMessages && MessagesController.getInstance(currentAccount).isDialogSpam(user.id);
     }
 
     public void updateStatus(boolean verified, TLRPC.User user, TLRPC.Chat chat, boolean animated) {
@@ -837,7 +914,10 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
         final boolean showStatus = shouldAllowEmojiStatus();
 
         app.nimarkogram.messenger.api.dto.BadgeDTO nimarkoBadge = null;
-        if (showStatus && !savedMessages) {
+        if (isSpamMarked(user)) {
+            statusDrawable.set((Drawable) null, animated);
+            statusDrawable.setColor(Theme.getColor(Theme.key_chats_verifiedBackground, resourcesProvider));
+        } else if (showStatus && !savedMessages) {
             try {
                 org.telegram.tgnet.TLObject badgeTarget = user != null ? user : chat;
                 nimarkoBadge = app.nimarkogram.messenger.badges.BadgesController.getInstance().i(badgeTarget);
@@ -1089,6 +1169,22 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
             }
             setDrawableBounds(statusDrawable, x, nameTop + (nameLayout.getHeight() - statusDrawable.getIntrinsicHeight()) / 2f);
             statusDrawable.draw(canvas);
+
+            if (drawSpam) {
+                final ScamDrawable spamDrawable = Theme.dialogs_spamDrawable;
+                if (LocaleController.isRTL) {
+                    if (nameLayout.getLineLeft(0) == 0) {
+                        x = nameLeft - dp(6) - spamDrawable.getIntrinsicWidth();
+                    } else {
+                        float w = nameLayout.getLineWidth(0);
+                        x = (int) (nameLeft + nameWidth - Math.ceil(w) - dp(6) - spamDrawable.getIntrinsicWidth());
+                    }
+                } else {
+                    x = (int) (nameLeft + nameLayout.getLineRight(0) + dp(6));
+                }
+                setDrawableBounds(spamDrawable, x, nameTop + (nameLayout.getHeight() - spamDrawable.getIntrinsicHeight()) / 2f);
+                spamDrawable.draw(canvas);
+            }
         }
 
         if (ad != null && adText != null && adBackgroundPaint != null) {
@@ -1116,11 +1212,10 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
             canvas.restore();
         }
 
-        if (statusLayout != null) {
-            canvas.save();
-            canvas.translate(statusLeft + sublabelOffsetX, dp(callCellStyle ? 35 : 33) + sublabelOffsetY);
-            statusLayout.draw(canvas);
-            canvas.restore();
+        statusCrossfade.draw(canvas, this::drawStatusText);
+        if (canvas.isHardwareAccelerated() && isStatusPresentationVisible()) {
+            statusPresented = true;
+            presentedStatusProgress = statusCrossfade.getProgress();
         }
 
         if (countLayout != null) {
@@ -1324,6 +1419,8 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
 
     @Override
     public void updateColors() {
+        updatingColors = true;
+        try {
         if (colorsGeneration != ThemeBind.generation()) {
             colorsGeneration = ThemeBind.generation();
             try {
@@ -1335,6 +1432,9 @@ public class ProfileSearchCell extends BaseCell implements NotificationCenter.No
         }
         if (nameLayout != null && getMeasuredWidth() > 0) {
             buildLayout();
+            }
+        } finally {
+            updatingColors = false;
         }
     }
     private int colorsGeneration = ThemeBind.generation();

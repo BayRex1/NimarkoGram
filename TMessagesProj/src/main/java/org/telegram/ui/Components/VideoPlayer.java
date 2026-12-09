@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -87,13 +86,16 @@ import org.telegram.messenger.ApplicationLoader;
 import org.telegram.messenger.DispatchQueue;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.FilePathDatabase;
 import org.telegram.messenger.FourierTransform;
 import org.telegram.messenger.MessageObject;
+import org.telegram.messenger.MediaController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.VideoPlaybackFocus;
 import org.telegram.messenger.chromecast.ChromecastMedia;
 import org.telegram.messenger.chromecast.ChromecastMediaVariations;
 import org.telegram.messenger.secretmedia.ExtendedDefaultDataSourceFactory;
@@ -117,6 +119,11 @@ import java.util.Objects;
 @SuppressLint("NewApi")
 @OptIn(markerClass = UnstableApi.class)
 public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsListener, NotificationCenter.NotificationCenterDelegate {
+
+    public static ExoPlayer.Builder withSteadyPositionUpdates(ExoPlayer.Builder builder) {
+        return builder.experimentalSetDynamicSchedulingEnabled(false);
+    }
+
 
     private static int lastPlayerId = 0;
     public final int playerId = lastPlayerId++;
@@ -164,6 +171,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     private DefaultBandwidthMeter bandwidthMeter;
     private MappingTrackSelector trackSelector;
     private ExtendedDefaultDataSourceFactory mediaDataSourceFactory;
+    private final FileLoader.PlayerStreamScope playerStreamScope;
     private TextureView textureView;
     private SurfaceView surfaceView;
     private Surface surface;
@@ -172,11 +180,13 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     private boolean mixedAudio;
     public boolean allowMultipleInstances;
     private VideoPlayer concurrentPlaybackPeer;
+
     public void setConcurrentPlaybackPeer(VideoPlayer peer) {
         concurrentPlaybackPeer = peer;
     }
 
-    private boolean triedReinit;
+    private volatile int sourceGeneration;
+    private int reinitializedGeneration = -1;
 
     private Uri currentUri;
 
@@ -192,9 +202,11 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
     private ArrayList<Quality> videoQualities;
     private Quality videoQualityToSelect;
+    private VideoUri currentQualityUri;
     private ArrayList<VideoUri> manifestUris;
     private Uri videoUri, audioUri;
     private String videoType, audioType;
+    private long videoByteOffset;
     private boolean loopingMediaSource;
     private boolean looping;
     private int repeatCount;
@@ -202,9 +214,152 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     private boolean shouldPauseOther;
     private boolean playingAudioNotified;
     private boolean playbackFinishing;
+    private VideoPlaybackFocus videoAudioFocus;
+    private boolean applyingVideoFocus;
+    private boolean videoPausedByUser;
+    private float videoFocusVolume = 1f;
+    private long videoFocusCommand;
+    private final VideoPlaybackFocus.Client videoFocusClient = new VideoPlaybackFocus.Client() {
+        public boolean isCurrent() { return !released && !playbackFinishing && videoAudioFocus != null; }
+        public boolean canPlayAudio() { return MediaController.getInstance().canStartVideoPlayback(); }
+        public void pauseForFocus() {
+            if (!isCurrent()) return;
+            applyingVideoFocus = true;
+            try { pause(); } finally { applyingVideoFocus = false; }
+        }
+        public void resumeForFocus() {
+            if (!isCurrent()) return;
+            applyingVideoFocus = true;
+            try { play(); } finally { applyingVideoFocus = false; }
+        }
+    };
+
+    public boolean usesTransientAudioFocus() { return videoAudioFocus != null || customAudioFocusDelegate != null; }
+
+    public interface CustomAudioFocusDelegate {
+        void onPlaybackChanged(VideoPlayer player, boolean audible);
+        void onReleased(VideoPlayer player);
+    }
+
+    private CustomAudioFocusDelegate customAudioFocusDelegate;
+    private boolean customAudioFocusGranted;
+    private boolean customAudioFocusWanted;
+    private float customSourceVolume;
+
+    public void setCustomAudioFocusDelegate(CustomAudioFocusDelegate owner) {
+        if (released || owner == null || mixedAudio || videoAudioFocus != null
+                || !(customRenderersFactory instanceof SourceVolumeController)
+                || Looper.myLooper() != Looper.getMainLooper()
+                || looper != null && looper != Looper.getMainLooper()
+                || player != null && player.getApplicationLooper() != Looper.getMainLooper()) {
+            throw new IllegalStateException("Custom audio focus requires a main-thread split-gain player");
+        }
+        if (customAudioFocusDelegate != null && customAudioFocusDelegate != owner) {
+            throw new IllegalStateException("Custom audio focus already owned");
+        }
+        customAudioFocusDelegate = owner;
+        customSourceVolume = ((SourceVolumeController) customRenderersFactory).getSourceVolume();
+        updateCustomAudioFocus();
+        applyCustomAudioFocusVolume();
+    }
+
+    public void setCustomAudioFocusGranted(CustomAudioFocusDelegate owner, boolean granted) {
+        if (released || customAudioFocusDelegate != owner) return;
+        customAudioFocusGranted = granted && customAudioFocusWanted;
+        applyCustomAudioFocusVolume();
+    }
+
+    private void applyCustomAudioFocusVolume() {
+        if (player != null && customAudioFocusDelegate != null) {
+            player.setVolume(customAudioFocusGranted ? customInitialVolume : 0f);
+        }
+    }
+
+    private void updateCustomAudioFocus() {
+        CustomAudioFocusDelegate owner = customAudioFocusDelegate;
+        if (owner == null) return;
+        int state = player == null ? Player.STATE_IDLE : player.getPlaybackState();
+        boolean audible = !released && !playbackFinishing && !audioDisabled
+                && customSourceVolume > 0f && customInitialVolume > 0f
+                && player != null && player.getPlayWhenReady()
+                && (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+                && (player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)
+                    || state == Player.STATE_BUFFERING && customAudioFocusWanted);
+        if (customAudioFocusWanted != audible) {
+            customAudioFocusWanted = audible;
+            if (!audible) {
+                customAudioFocusGranted = false;
+                applyCustomAudioFocusVolume();
+            }
+            owner.onPlaybackChanged(this, audible);
+        }
+    }
+
+    public boolean canAutoStartTransientPlayback() {
+        return !videoPausedByUser && (videoAudioFocus == null || videoAudioFocus.canAutoStart());
+    }
+
+    public boolean enableTransientAudioFocus(VideoPlaybackFocus previous) {
+        if (released || mixedAudio || customRenderersFactory != null
+                || Looper.myLooper() != Looper.getMainLooper()
+                || looper != null && looper != Looper.getMainLooper()
+                || player != null && player.getApplicationLooper() != Looper.getMainLooper()) return false;
+        if (videoAudioFocus != null) {
+            if (previous != null && previous != videoAudioFocus) previous.release();
+            return true;
+        }
+        videoAudioFocus = previous != null ? previous : new VideoPlaybackFocus();
+        videoAudioFocus.attach(videoFocusClient);
+        if (player != null) {
+            videoFocusVolume = player.getVolume();
+            player.setHandleAudioBecomingNoisy(true);
+            if (isFocusPlaybackRequested()) allowVideoFocusStart();
+        }
+        return true;
+    }
+
+    public VideoPlaybackFocus detachTransientAudioFocus() {
+        VideoPlaybackFocus focus = videoAudioFocus;
+        if (focus != null) focus.detach(videoFocusClient, true);
+        videoAudioFocus = null;
+        return focus;
+    }
+
+    public void stopTransientPlayback() {
+        pause();
+        final VideoPlaybackFocus focus = videoAudioFocus;
+        try {
+            if (player != null) player.stop();
+        } finally {
+            if (focus != null) focus.finish(videoFocusClient);
+        }
+    }
+
+    private boolean isFocusPlaybackRequested() {
+        return player != null && player.getPlayWhenReady()
+                && player.getPlaybackState() != Player.STATE_ENDED && player.getPlaybackState() != Player.STATE_IDLE;
+    }
+
+    private boolean hasFocusAudio() {
+        return !audioDisabled && videoFocusVolume > 0f && (player == null
+                || player.getPlaybackState() != Player.STATE_READY
+                || player.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO));
+    }
+
+    private boolean allowVideoFocusStart() {
+        return !videoPausedByUser && (videoAudioFocus == null
+                || applyingVideoFocus || videoAudioFocus.beforePlay(videoFocusClient, hasFocusAudio()));
+    }
+
+    private long beginVideoFocusCommand() {
+        if (videoAudioFocus != null && !applyingVideoFocus) ++videoFocusCommand;
+        return videoFocusCommand;
+    }
+
     public void markPlaybackFinishing() {
         playbackFinishing = true;
         playingAudioNotified = false;
+        updateCustomAudioFocus();
     }
     private DefaultRenderersFactory customRenderersFactory;
     private float customInitialVolume = 1f;
@@ -219,6 +374,15 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     public VideoPlayer() {
         this(true, false);
     }
+
+    private boolean voiceMessagePlayback;
+
+    public static VideoPlayer forVoiceMessage() {
+        VideoPlayer player = new VideoPlayer();
+        player.voiceMessagePlayback = true;
+        return player;
+    }
+
     public VideoPlayer(DefaultRenderersFactory renderersFactory, float initialVolume) {
         this();
         customRenderersFactory = renderersFactory;
@@ -227,8 +391,13 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
     static int playerCounter = 0;
     public VideoPlayer(boolean pauseOther, boolean audioDisabled) {
+        this(pauseOther, audioDisabled, null);
+    }
+
+    public VideoPlayer(boolean pauseOther, boolean audioDisabled, FileLoader.PlayerStreamScope playerStreamScope) {
         this.audioDisabled = audioDisabled;
-        mediaDataSourceFactory = new ExtendedDefaultDataSourceFactory(ApplicationLoader.applicationContext, "Mozilla/5.0 (X11; Linux x86_64; rv:10.0) Gecko/20150101 Firefox/47.0 (Chrome)");
+        this.playerStreamScope = playerStreamScope;
+        mediaDataSourceFactory = new ExtendedDefaultDataSourceFactory(ApplicationLoader.applicationContext, "Mozilla/5.0 (X11; Linux x86_64; rv:10.0) Gecko/20150101 Firefox/47.0 (Chrome)", null, playerStreamScope);
         trackSelector = new DefaultTrackSelector(ApplicationLoader.applicationContext, new AdaptiveTrackSelection.Factory());
         if (audioDisabled) {
             trackSelector.setParameters(trackSelector.getParameters().buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true).build());
@@ -245,6 +414,8 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     public void didReceivedNotification(int id, int account, Object... args) {
         if (id == NotificationCenter.playerDidStartPlaying) {
             VideoPlayer p = (VideoPlayer) args[0];
+            if (customAudioFocusDelegate != null && !customAudioFocusGranted) return;
+            if (videoAudioFocus != null && !hasFocusAudio()) return;
             if (p != this && p != concurrentPlaybackPeer && isPlaying() && !allowMultipleInstances) {
                 pause();
             }
@@ -255,6 +426,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     public void setLooper(Looper looper) {
         this.looper = looper;
     }
+
     private DefaultLoadControl createLoadControl() {
         return new DefaultLoadControl.Builder()
             .setAllocator(new DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE))
@@ -288,16 +460,23 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             ExoPlayer.Builder builder = new ExoPlayer.Builder(ApplicationLoader.applicationContext).setRenderersFactory(factory)
                     .setTrackSelector(trackSelector)
                     .setLoadControl(createLoadControl());
+            withSteadyPositionUpdates(builder);
             if (looper != null) {
                 builder.setLooper(looper);
             }
             player = builder.build();
-            if (customRenderersFactory != null) player.setVolume(customInitialVolume);
-
+            if (customRenderersFactory != null) {
+                player.setVolume(customAudioFocusDelegate == null || customAudioFocusGranted ? customInitialVolume : 0f);
+            }
+            if (videoAudioFocus != null) {
+                player.setVolume(videoFocusVolume);
+                player.setHandleAudioBecomingNoisy(true);
+            }
             player.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(), false);
+
             player.addAnalyticsListener(this);
             player.addListener(this);
             player.addVideoListener(this);
@@ -316,10 +495,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 DefaultTrackSelector audioTrackSelector = new DefaultTrackSelector(
                         ApplicationLoader.applicationContext, new AdaptiveTrackSelection.Factory());
                 audioTrackSelector.setParameters(trackSelector.getParameters());
-                audioPlayer = new ExoPlayer.Builder(ApplicationLoader.applicationContext)
+                audioPlayer = withSteadyPositionUpdates(new ExoPlayer.Builder(ApplicationLoader.applicationContext)
                         .setLooper(player.getApplicationLooper())
                         .setTrackSelector(audioTrackSelector)
-                        .setLoadControl(createLoadControl()).build();
+                        .setLoadControl(createLoadControl())).build();
                 audioPlayer.setAudioAttributes(new AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -337,6 +516,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                         }
                         maybeNotifyPlayingWithAudio();
                     }
+
                     @Override
                     public void onTracksChanged(Tracks tracks) {
                         if (released) {
@@ -344,6 +524,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                         }
                         maybeNotifyPlayingWithAudio();
                     }
+
                     @Override
                     public void onVolumeChanged(float volume) {
                         if (released) {
@@ -358,8 +539,14 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     }
 
     public void preparePlayerLoop(Uri videoUri, String videoType, Uri audioUri, String audioType) {
+        sourceGeneration++;
+        preparePlayerLoop(videoUri, videoType, audioUri, audioType, true);
+    }
+
+    private void preparePlayerLoop(Uri videoUri, String videoType, Uri audioUri, String audioType, boolean resetPosition) {
         this.videoQualities = null;
         this.videoQualityToSelect = null;
+        this.currentQualityUri = null;
         this.videoUri = videoUri;
         this.audioUri = audioUri;
         this.videoType = videoType;
@@ -391,14 +578,15 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 mediaSource2 = mediaSource;
             }
         }
-        player.setMediaSource(mediaSource1, true);
+        player.setMediaSource(mediaSource1, resetPosition);
         player.prepare();
-        audioPlayer.setMediaSource(mediaSource2, true);
+        audioPlayer.setMediaSource(mediaSource2, resetPosition);
         audioPlayer.prepare();
         activePlayers.add(playerId);
     }
 
     private MediaSource mediaSourceFromUri(VideoUri videoUri, String type) {
+        currentQualityUri = videoUri;
         return mediaSourceFromUri(videoUri.uri, videoUri.fileVideoOffset, type);
     }
 
@@ -433,10 +621,17 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     }
 
     public void preparePlayer(Uri uri, String type, int priority, long videoByteOffset) {
+        sourceGeneration++;
+        preparePlayer(uri, type, videoByteOffset, true);
+    }
+
+    private void preparePlayer(Uri uri, String type, long videoByteOffset, boolean resetPosition) {
         this.videoQualities = null;
         this.videoQualityToSelect = null;
+        this.currentQualityUri = null;
         this.videoUri = uri;
         this.videoType = type;
+        this.videoByteOffset = videoByteOffset;
         this.audioUri = null;
         this.audioType = null;
         this.loopingMediaSource = false;
@@ -450,13 +645,19 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         isStreaming = scheme != null && !scheme.startsWith("file");
         ensurePlayerCreated();
         MediaSource mediaSource = mediaSourceFromUri(uri, videoByteOffset, type);
-        player.setMediaSource(mediaSource, true);
+        player.setMediaSource(mediaSource, resetPosition);
         player.prepare();
     }
 
     public void preparePlayer(ArrayList<Quality> qualities, Quality select) {
+        sourceGeneration++;
+        prepareQualities(qualities, select);
+    }
+
+    private void prepareQualities(ArrayList<Quality> qualities, Quality select) {
         this.videoQualities = qualities;
         this.videoQualityToSelect = select;
+        this.currentQualityUri = null;
         this.videoUri = null;
         this.videoType = "hls";
         this.audioUri = null;
@@ -628,6 +829,9 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
     public TLRPC.Document getCurrentDocument() {
         if (player == null) return null;
+        if (!currentStreamIsHls && currentQualityUri != null && currentQualityUri.document != null) {
+            return currentQualityUri.document;
+        }
         final Format format = player.getVideoFormat();
         if (format == null || format.documentId == 0)
             return null;
@@ -767,6 +971,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (player == null) return;
 
         final boolean lastPlaying = player.isPlaying();
+        final long focusCommandAtSelection = videoFocusCommand;
         final long lastPosition = player.getCurrentPosition();
         if (!start) {
             fallbackPosition = lastPosition;
@@ -791,6 +996,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 trackSelector.setParameters(trackSelector.getParameters().buildUpon().clearOverrides().build());
                 if (!currentStreamIsHls) {
                     currentStreamIsHls = true;
+                    currentQualityUri = null;
                     player.setMediaSource(mediaSourceFromUri(hlsManifest, 0, "hls"), false);
                     reset = true;
                 }
@@ -818,6 +1024,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             } else {
                 if (!currentStreamIsHls) {
                     currentStreamIsHls = true;
+                    currentQualityUri = null;
                     player.setMediaSource(mediaSourceFromUri(hlsManifest, 0, "hls"), false);
                     reset = true;
                 }
@@ -836,7 +1043,8 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             if (!start) {
                 player.seekTo(lastPosition);
                 if (lastPlaying) {
-                    player.play();
+                    if (videoAudioFocus == null) player.play();
+                    else if (focusCommandAtSelection == videoFocusCommand && canAutoStartTransientPlayback()) play();
                 }
             }
             if (onQualityChangeListener != null) {
@@ -865,7 +1073,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (original != null) {
             documents.add(original);
         }
-        if (!MessagesController.getInstance(currentAccount).videoIgnoreAltDocuments && alt_documents != null) {
+        if (!MessagesController.getInstance(currentAccount).config.videoIgnoreAltDocuments.get() && alt_documents != null) {
             documents.addAll(alt_documents);
         }
 
@@ -896,7 +1104,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 ) {
                     continue;
                 }
-                VideoUri q = VideoUri.of(currentAccount, document, manifests.get(document.id), reference, useFileDatabaseQueue);
+                VideoUri q = VideoUri.of(currentAccount, document, manifests.get(document.id), reference, useFileDatabaseQueue, false);
                 if (q.width <= 0 || q.height <= 0) {
                     continue;
                 }
@@ -931,6 +1139,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             qualities.addAll(result);
         else
             qualities.addAll(filtered);
+
+        for (int i = 0; i < qualities.size(); ++i) {
+            qualities.get(i).updateCached(useFileDatabaseQueue);
+        }
 
         return Quality.group(qualities);
     }
@@ -1274,22 +1486,22 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         public void updateCached(boolean useFileDatabaseQueue) {
             if (!isCached() && document != null) {
                 File file = FileLoader.getInstance(currentAccount).getPathToAttach(document, null, false, useFileDatabaseQueue);
-                if (file != null && file.exists()) {
+                if (FilePathDatabase.fileExists(file)) {
                     this.uri = Uri.fromFile(file);
                 } else {
                     file = FileLoader.getInstance(currentAccount).getPathToAttach(document, null, true, useFileDatabaseQueue);
-                    if (file != null && file.exists()) {
+                    if (FilePathDatabase.fileExists(file)) {
                         this.uri = Uri.fromFile(file);
                     }
                 }
             }
             if (!isManifestCached() && manifestDocument != null) {
                 File file = FileLoader.getInstance(currentAccount).getPathToAttach(manifestDocument, null, false, useFileDatabaseQueue);
-                if (file != null && file.exists()) {
+                if (FilePathDatabase.fileExists(file)) {
                     this.m3u8uri = Uri.fromFile(file);
                 } else {
                     file = FileLoader.getInstance(currentAccount).getPathToAttach(manifestDocument, null, true, useFileDatabaseQueue);
-                    if (file != null && file.exists()) {
+                    if (FilePathDatabase.fileExists(file)) {
                         this.m3u8uri = Uri.fromFile(file);
                     }
                 }
@@ -1319,6 +1531,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         }
 
         public static VideoUri of(int currentAccount, TLRPC.Document document, TLRPC.Document manifest, int reference, boolean useFileDatabaseQueue) throws UnsupportedEncodingException {
+            return of(currentAccount, document, manifest, reference, useFileDatabaseQueue, true);
+        }
+
+        public static VideoUri of(int currentAccount, TLRPC.Document document, TLRPC.Document manifest, int reference, boolean useFileDatabaseQueue, boolean checkCached) throws UnsupportedEncodingException {
             final VideoUri videoUri = new VideoUri();
             TLRPC.TL_documentAttributeVideo attributeVideo = null;
             for (int i = 0; i < document.attributes.size(); ++i) {
@@ -1338,15 +1554,6 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 videoUri.manifestDocument = manifest;
                 videoUri.manifestDocId = manifest.id;
                 videoUri.m3u8uri = getUri(currentAccount, manifest, reference);
-                File file = FileLoader.getInstance(currentAccount).getPathToAttach(manifest, null, false, useFileDatabaseQueue);
-                if (file != null && file.exists()) {
-                    videoUri.m3u8uri = Uri.fromFile(file);
-                } else {
-                    file = FileLoader.getInstance(currentAccount).getPathToAttach(manifest, null, true, useFileDatabaseQueue);
-                    if (file != null && file.exists()) {
-                        videoUri.m3u8uri = Uri.fromFile(file);
-                    }
-                }
             }
 
             videoUri.codec = codec;
@@ -1359,14 +1566,8 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                 videoUri.bitrate = videoUri.size / videoUri.duration;
             }
 
-            File file = FileLoader.getInstance(currentAccount).getPathToAttach(document, null, false, useFileDatabaseQueue);
-            if (file != null && file.exists()) {
-                videoUri.uri = Uri.fromFile(file);
-            } else {
-                file = FileLoader.getInstance(currentAccount).getPathToAttach(document, null, true, useFileDatabaseQueue);
-                if (file != null && file.exists()) {
-                    videoUri.uri = Uri.fromFile(file);
-                }
+            if (checkCached) {
+                videoUri.updateCached(useFileDatabaseQueue);
             }
 
             return videoUri;
@@ -1411,6 +1612,30 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             return;
         }
         released = true;
+        if (customAudioFocusDelegate != null) {
+            CustomAudioFocusDelegate owner = customAudioFocusDelegate;
+            customAudioFocusDelegate = null;
+            customAudioFocusGranted = customAudioFocusWanted = false;
+            try {
+                if (player != null) player.setVolume(0f);
+            } catch (Exception error) {
+                FileLog.e(error);
+            } finally {
+                owner.onReleased(this);
+            }
+        }
+        if (videoAudioFocus != null) {
+            final VideoPlaybackFocus focus = videoAudioFocus;
+            videoAudioFocus = null;
+            try {
+                if (player != null) player.setPlayWhenReady(false);
+            } catch (Exception error) {
+                FileLog.e(error);
+            } finally {
+                focus.detach(videoFocusClient, false);
+            }
+        }
+        if (playerStreamScope != null) playerStreamScope.close();
         activePlayers.remove(playerId);
         audioUpdateHandler.removeCallbacksAndMessages(null);
         audioVisualizerDelegate = null;
@@ -1419,7 +1644,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (player != null) {
             try {
                 if (!retireAsync || !RetiringPlayerRelease.release(player, retiringTexture)) {
-                player.release();
+                    player.release();
                 }
             } catch (Exception e) {
                 FileLog.e(e);
@@ -1429,7 +1654,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             try {
                 if (!retireAsync || !RetiringPlayerRelease.release(audioPlayer, null)) {
-                audioPlayer.release();
+                    audioPlayer.release();
                 }
             } catch (Exception e) {
                 FileLog.e(e);
@@ -1536,6 +1761,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     public Uri getCurrentUri() {
         return currentUri;
     }
+
     public boolean rebufferPausedCustomPlayback() {
         if (released || player == null || customRenderersFactory == null
                 || mixedAudio || player.getPlayWhenReady()) {
@@ -1546,7 +1772,14 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         return true;
     }
 
+    public final void playByUser() {
+        videoPausedByUser = false;
+        play();
+    }
+
     public void play() {
+        final long command = beginVideoFocusCommand();
+        if (!allowVideoFocusStart() || command != videoFocusCommand) return;
         mixedPlayWhenReady = true;
         if (mixedAudio) {
             if (!audioPlayerReady || !videoPlayerReady) {
@@ -1565,9 +1798,23 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             audioPlayer.setPlayWhenReady(true);
         }
+        updateCustomAudioFocus();
+    }
+
+    public final void pauseByUser() {
+        final VideoPlaybackFocus focus = videoAudioFocus;
+        if (customAudioFocusDelegate != null || focus != null && (hasFocusAudio() || focus.hasLease(videoFocusClient))) {
+            videoPausedByUser = true;
+            autoplay = false;
+            if (focus != null) focus.pause(videoFocusClient);
+        }
+        pause();
+        if (focus != null && focus == videoAudioFocus) focus.releasePaused(videoFocusClient);
     }
 
     public void pause() {
+        beginVideoFocusCommand();
+        if (videoAudioFocus != null && !applyingVideoFocus) videoAudioFocus.pause(videoFocusClient);
         mixedPlayWhenReady = false;
         if (player != null) {
             player.setPlayWhenReady(false);
@@ -1575,6 +1822,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             audioPlayer.setPlayWhenReady(false);
         }
+        updateCustomAudioFocus();
 
         AudioVisualizerDelegate visualizerDelegate = audioVisualizerDelegate;
         if (visualizerDelegate != null) {
@@ -1599,6 +1847,9 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     }
 
     public void setPlayWhenReady(boolean playWhenReady) {
+        final long command = beginVideoFocusCommand();
+        if (playWhenReady && (!allowVideoFocusStart() || command != videoFocusCommand)) return;
+        if (!playWhenReady && videoAudioFocus != null && !applyingVideoFocus) videoAudioFocus.pause(videoFocusClient);
         mixedPlayWhenReady = playWhenReady;
         if (playWhenReady && mixedAudio) {
             if (!audioPlayerReady || !videoPlayerReady) {
@@ -1618,6 +1869,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             audioPlayer.setPlayWhenReady(playWhenReady);
         }
+        updateCustomAudioFocus();
     }
 
     public long getDuration() {
@@ -1639,30 +1891,53 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     }
 
     public void setMute(boolean value) {
+        if (customAudioFocusDelegate != null) {
+            setVolume(value ? 0f : 1f);
+            return;
+        }
+        final long command = beginVideoFocusCommand();
+        if (videoAudioFocus != null) {
+            videoFocusVolume = value ? 0f : 1f;
+            if (!value && isFocusPlaybackRequested()) allowVideoFocusStart();
+        }
+        if (command != videoFocusCommand) return;
         if (player != null) {
             player.setVolume(value ? 0.0f : 1.0f);
         }
         if (audioPlayer != null) {
             audioPlayer.setVolume(value ? 0.0f : 1.0f);
         }
+        if (value && videoAudioFocus != null) videoAudioFocus.finish(videoFocusClient);
     }
 
     @Override
     public void onRepeatModeChanged(int repeatMode) {
 
     }
+
     public interface SourceVolumeController {
         void setSourceVolume(float volume);
         float getSourceVolume();
     }
+
     public void setPlaybackEnvelope(float envelope) {
         if (!(customRenderersFactory instanceof SourceVolumeController)) return;
-        customInitialVolume = Math.max(0f, Math.min(1f, envelope));
-        if (player != null) player.setVolume(customInitialVolume);
+        customInitialVolume = Float.isNaN(envelope) ? 0f : Math.max(0f, Math.min(1f, envelope));
+        updateCustomAudioFocus();
+        if (customAudioFocusDelegate != null) applyCustomAudioFocusVolume();
+        else if (player != null) player.setVolume(customInitialVolume);
     }
 
     public void setVolume(float volume) {
+        final long command = beginVideoFocusCommand();
+        if (videoAudioFocus != null) {
+            videoFocusVolume = Math.max(0f, volume);
+            if (volume > 0f && isFocusPlaybackRequested()) allowVideoFocusStart();
+        }
+        if (command != videoFocusCommand) return;
         if (customRenderersFactory instanceof SourceVolumeController) {
+            customSourceVolume = Float.isNaN(volume) ? 0f : Math.max(0f, volume);
+            updateCustomAudioFocus();
             ((SourceVolumeController) customRenderersFactory).setSourceVolume(volume);
             maybeNotifyPlayingWithAudio();
             return;
@@ -1676,6 +1951,7 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (audioPlayer != null) {
             audioPlayer.setVolume(volume);
         }
+        if (volume <= 0f && videoAudioFocus != null) videoAudioFocus.finish(videoFocusClient);
     }
 
     public float getVolume() {
@@ -1690,6 +1966,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
 
     public void seekTo(long positionMs) {
         seekTo(positionMs, false);
+    }
+
+    public boolean isSeekable() {
+        return player != null && player.isCurrentMediaItemSeekable();
     }
 
     public void seekTo(long positionMs, boolean fast) {
@@ -1749,6 +2029,10 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         return isStreaming;
     }
 
+    public boolean isReleased() {
+        return released;
+    }
+
     public boolean isPlaying() {
         return mixedAudio && mixedPlayWhenReady || player != null && player.getPlayWhenReady();
     }
@@ -1805,6 +2089,11 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
         if (released) {
             return;
         }
+        updateCustomAudioFocus();
+        if (videoAudioFocus != null && (playbackState == Player.STATE_ENDED
+                || playbackState == Player.STATE_READY && !hasFocusAudio())) {
+            videoAudioFocus.finish(videoFocusClient);
+        }
         maybeReportPlayerState();
         maybeNotifyPlayingWithAudio();
         if (!videoPlayerReady && playbackState == Player.STATE_READY) {
@@ -1833,8 +2122,9 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     @Override
     public void onPlayerError(PlaybackException error) {
         final ExoPlayer failedPlayer = player;
+        final int generation = sourceGeneration;
         AndroidUtilities.runOnUIThread(() -> {
-            if (released || failedPlayer == null || player != failedPlayer) {
+            if (released || failedPlayer == null || player != failedPlayer || generation != sourceGeneration) {
                 return;
             }
             Throwable cause = error.getCause();
@@ -1851,17 +2141,17 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                         if (!videoQualities.contains(videoQualityToSelect)) {
                             videoQualityToSelect = null;
                         }
-                        recoverPlayer(failedPlayer, null);
+                        recoverPlayer(failedPlayer, null, generation);
                         return;
                     }
                 }
             }
             TextureView currentTextureView = textureView;
-            if (!triedReinit && currentTextureView != null
+            if (reinitializedGeneration != generation && currentTextureView != null
                     && player != null
                     && (cause instanceof MediaCodecRenderer.DecoderInitializationException
                     || cause instanceof SurfaceNotValidException)) {
-                triedReinit = true;
+                reinitializedGeneration = generation;
                 ViewParent textureParent = currentTextureView.getParent();
                 if (textureParent instanceof ViewGroup) {
                     ViewGroup parent = (ViewGroup) textureParent;
@@ -1869,8 +2159,18 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
                     parent.removeView(currentTextureView);
                     parent.addView(currentTextureView, i);
                 }
-                recoverPlayer(failedPlayer, currentTextureView);
+                recoverPlayer(failedPlayer, currentTextureView, generation);
             } else {
+                final VideoPlaybackFocus focus = videoAudioFocus;
+                if (focus != null) {
+                    videoFocusClient.pauseForFocus();
+                    focus.finish(videoFocusClient);
+                }
+                if (customAudioFocusDelegate != null) {
+                    customAudioFocusWanted = customAudioFocusGranted = false;
+                    applyCustomAudioFocusVolume();
+                    customAudioFocusDelegate.onPlaybackChanged(this, false);
+                }
                 VideoPlayerDelegate currentDelegate = delegate;
                 if (!released && currentDelegate != null) {
                     currentDelegate.onError(this, error);
@@ -1878,25 +2178,27 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             }
         });
     }
-    private void recoverPlayer(ExoPlayer failedPlayer, TextureView failedTextureView) {
+
+    private void recoverPlayer(ExoPlayer failedPlayer, TextureView failedTextureView, int generation) {
         Runnable recover = () -> {
-            if (released || player != failedPlayer
+            if (released || player != failedPlayer || generation != sourceGeneration
                     || failedTextureView != null && textureView != failedTextureView) {
                 return;
             }
-            boolean playWhenReady = mixedAudio ? mixedPlayWhenReady : failedPlayer.getPlayWhenReady();
             if (failedTextureView != null) {
                 failedPlayer.clearVideoTextureView(failedTextureView);
                 failedPlayer.setVideoTextureView(failedTextureView);
             }
             if (videoQualities != null) {
-                preparePlayer(videoQualities, videoQualityToSelect);
+                prepareQualities(videoQualities, videoQualityToSelect);
             } else if (loopingMediaSource) {
-                preparePlayerLoop(videoUri, videoType, audioUri, audioType);
+                preparePlayerLoop(videoUri, videoType, audioUri, audioType, false);
             } else {
-                preparePlayer(videoUri, videoType);
+                preparePlayer(videoUri, videoType, videoByteOffset, false);
             }
-            setPlayWhenReady(playWhenReady);
+            if (!released && player == failedPlayer && generation == sourceGeneration) {
+                setPlayWhenReady(mixedAudio ? mixedPlayWhenReady : failedPlayer.getPlayWhenReady());
+            }
         };
         Looper applicationLooper = failedPlayer.getApplicationLooper();
         if (Looper.myLooper() == applicationLooper) {
@@ -2171,16 +2473,23 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
     @Override
     public void onTracksChanged(Tracks tracks) {
         Player.Listener.super.onTracksChanged(tracks);
+        updateCustomAudioFocus();
+        if (videoAudioFocus != null && player != null && player.getPlaybackState() == Player.STATE_READY && !hasFocusAudio()) {
+            videoAudioFocus.finish(videoFocusClient);
+        }
+        if (videoAudioFocus != null && isFocusPlaybackRequested()) allowVideoFocusStart();
         maybeNotifyPlayingWithAudio();
         if (onQualityChangeListener != null) {
             AndroidUtilities.runOnUIThread(onQualityChangeListener);
         }
     }
+
     private static boolean hasPlayingAudio(ExoPlayer source) {
         return source != null && source.getPlayWhenReady()
                 && source.getPlaybackState() == Player.STATE_READY && source.getVolume() > 0f
                 && source.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO);
     }
+
     private void maybeNotifyPlayingWithAudio() {
         final boolean playingAudio = !released && !playbackFinishing && shouldPauseOther
                 && (hasPlayingAudio(player)
@@ -2193,9 +2502,19 @@ public class VideoPlayer implements Player.Listener, VideoListener, AnalyticsLis
             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.playerDidStartPlaying, this);
         }
     }
+
     @Override
     public void onVolumeChanged(float volume) {
         maybeNotifyPlayingWithAudio();
+    }
+
+    @Override
+    public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+        updateCustomAudioFocus();
+        if (!playWhenReady && videoAudioFocus != null
+                && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) {
+            videoAudioFocus.pause(videoFocusClient);
+        }
     }
 
     @Override

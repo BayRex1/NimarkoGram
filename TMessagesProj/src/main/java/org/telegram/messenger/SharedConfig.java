@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -218,7 +217,6 @@ public class SharedConfig {
     public static byte[] pushAuthKey;
     public static byte[] pushAuthKeyId;
     public static boolean forceForumTabs;
-    public static boolean fastWallpaperDisabled;
     public static boolean frameMetricsEnabled;
 
     public static String directShareHash;
@@ -259,16 +257,14 @@ public class SharedConfig {
     public static boolean disableVoiceAudioEffects;
     public static boolean forceDisableTabletMode;
     public static boolean updateStickersOrderOnSend = true;
-    public static boolean bigCameraForRound;
-    public static Boolean useCamera2Force;
     public static boolean useNewBlur;
     public static boolean useSurfaceInStories;
     public static boolean photoViewerBlur = true;
     public static boolean payByInvoice;
     public static int stealthModeSendMessageConfirm = 2;
     private static int lastLocalId = -210000;
-
     public static boolean walletUseFingerprintLock = true;
+
     public static String storageCacheDir;
 
     private static String passportConfigJson = "";
@@ -293,7 +289,6 @@ public class SharedConfig {
     public static boolean onlyLocalInstantView = false;
     public static boolean directShare = true;
     public static boolean inappCamera = true;
-    public static boolean roundCamera16to9 = true;
     public static boolean noSoundHintShowed = false;
     public static boolean streamMedia = true;
     public static boolean streamAllVideo = false;
@@ -339,6 +334,8 @@ public class SharedConfig {
 
     @PerformanceClass
     private static int devicePerformanceClass;
+    private static volatile int networkPerformanceClass = -1;
+    private static final java.util.concurrent.atomic.AtomicBoolean networkPerformancePending = new java.util.concurrent.atomic.AtomicBoolean();
     @PerformanceClass
     private static int overrideDevicePerformanceClass;
 
@@ -392,12 +389,14 @@ public class SharedConfig {
         public ProxyInfo(@NonNull ProxySettings proxySettings) {
             setSettings(proxySettings);
         }
+
         public ProxyInfo(String address, int port, String username, String password, String secret) {
             this(ProxySettings.builder()
                     .setType(TextUtils.isEmpty(secret) ? ProxySettings.Type.SOCKS5 : ProxySettings.Type.MTPROTO)
                     .setAddress(address).setPort(port).setUser(username)
                     .setPassword(password).setSecret(secret).build());
         }
+
         public synchronized void setSettings(@NonNull ProxySettings value) {
             settings = Objects.requireNonNull(value);
             syncedSettings = value;
@@ -407,6 +406,7 @@ public class SharedConfig {
             password = value.getPassword();
             secret = value.getSecret();
         }
+
         public synchronized @NonNull ProxySettings getSettings() {
             if (settings != syncedSettings) {
                 setSettings(settings != null ? settings : syncedSettings);
@@ -422,17 +422,21 @@ public class SharedConfig {
             }
             return settings;
         }
+
         public String getLink() {
             return getSettings().getLink();
         }
+
         private static ProxyInfo fromSerializedData(int version, InputSerializedData data) {
             ProxySettings.Builder builder = ProxySettings.builder()
                     .setAddress(data.readString(false))
                     .setPort(data.readInt32(false))
                     .setUser(data.readString(false))
                     .setPassword(data.readString(false));
+
             final String secret = data.readString(false);
             builder.setSecret(secret);
+
             final long ping, availableCheckTime;
             if (version >= PROXY_SCHEMA_V2) {
                 ping = data.readInt64(false);
@@ -440,15 +444,18 @@ public class SharedConfig {
             } else {
                 ping = availableCheckTime = 0;
             }
+
             if (version >= PROXY_SCHEMA_V3) {
                 builder.setType(ProxySettings.intToType(data.readInt32(false)));
             } else {
                 builder.setType(TextUtils.isEmpty(secret) ? ProxySettings.Type.SOCKS5 : ProxySettings.Type.MTPROTO);
             }
+
             final ProxyInfo info = new ProxyInfo(builder.build());
             info.availableCheckTime = availableCheckTime;
             info.ping = ping;
             info.available = ping > 0;
+
             return info;
         }
 
@@ -663,7 +670,6 @@ public class SharedConfig {
             playOrderReversed = !shuffleMusic && preferences.getBoolean("playOrderReversed", false);
             inappCamera = preferences.getBoolean("inappCamera", true);
             hasCameraCache = preferences.contains("cameraCache");
-            roundCamera16to9 = true;
             repeatMode = preferences.getInt("repeatMode", 0);
             fontSize = preferences.getInt("fons_size", AndroidUtilities.isTablet() && !AndroidUtilities.isFold() ? 18 : 16);
             fontSizeIsDefault = !preferences.contains("fons_size");
@@ -674,7 +680,6 @@ public class SharedConfig {
                     || app.nimarkogram.messenger.AppConfig.systemEmoji;
             useSystemBoldFont = preferences.getBoolean("useSystemBoldFont", false);
             forceForumTabs = preferences.getBoolean("forceForumTabs", false);
-            fastWallpaperDisabled = preferences.getBoolean("fastWallpaperDisabled", false);
             frameMetricsEnabled = preferences.getBoolean("frameMetricsEnabled", false);
             if (useSystemBoldFont) {
                 AndroidUtilities.mediumTypeface = null;
@@ -691,6 +696,8 @@ public class SharedConfig {
             suggestAnimatedEmoji = preferences.getBoolean("suggestAnimatedEmoji", true);
             overrideDevicePerformanceClass = preferences.getInt("overrideDevicePerformanceClass", -1);
             devicePerformanceClass = preferences.getInt("devicePerformanceClass", -1);
+            networkPerformanceClass = Build.FINGERPRINT != null && Build.FINGERPRINT.equals(preferences.getString("networkPerformanceFingerprintV1", ""))
+                    ? preferences.getInt("networkPerformanceClassV1", -1) : -1;
             sortContactsByName = preferences.getBoolean("sortContactsByName", false);
             sortFilesByName = preferences.getBoolean("sortFilesByName", false);
             noSoundHintShowed = preferences.getBoolean("noSoundHintShowed", false);
@@ -730,9 +737,7 @@ public class SharedConfig {
             isFloatingDebugActive = preferences.getBoolean("floatingDebugActive", false);
             updateStickersOrderOnSend = preferences.getBoolean("updateStickersOrderOnSend", true);
             dayNightWallpaperSwitchHint = preferences.getInt("dayNightWallpaperSwitchHint", 0);
-            bigCameraForRound = preferences.getBoolean("bigCameraForRound", false);
             useNewBlur = preferences.getBoolean("useNewBlur", true);
-            useCamera2Force = !preferences.contains("useCamera2Force_2") ? null : preferences.getBoolean("useCamera2Force_2", false);
             useSurfaceInStories = preferences.getBoolean("useSurfaceInStories", Build.VERSION.SDK_INT >= 30);
             payByInvoice = preferences.getBoolean("payByInvoice", false);
             photoViewerBlur = preferences.getBoolean("photoViewerBlur", true);
@@ -1149,6 +1154,7 @@ public class SharedConfig {
         widgetStaticLayers = !widgetStaticLayers;
         MessagesController.getGlobalMainSettings().edit().putBoolean("widgetStaticLayers", widgetStaticLayers).apply();
     }
+
     public static void toggleDebugWebView() {
         debugWebView = !debugWebView;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
@@ -1194,14 +1200,6 @@ public class SharedConfig {
         SharedPreferences preferences = MessagesController.getGlobalMainSettings();
         SharedPreferences.Editor editor = preferences.edit();
         editor.putBoolean("forceForumTabs", forceForumTabs);
-        editor.apply();
-    }
-
-    public static void toggleFastWallpaperDisabled() {
-        fastWallpaperDisabled = !fastWallpaperDisabled;
-        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-        SharedPreferences.Editor editor = preferences.edit();
-        editor.putBoolean("fastWallpaperDisabled", fastWallpaperDisabled);
         editor.apply();
     }
 
@@ -1470,14 +1468,6 @@ public class SharedConfig {
         editor.apply();
     }
 
-    public static void toggleRoundCamera16to9() {
-        roundCamera16to9 = !roundCamera16to9;
-        SharedPreferences preferences = MessagesController.getGlobalMainSettings();
-        SharedPreferences.Editor editor = preferences.edit();
-        editor.putBoolean("roundCamera16to9", roundCamera16to9);
-        editor.apply();
-    }
-
     public static void setDistanceSystemType(int type) {
         distanceSystemType = type;
         SharedPreferences preferences = MessagesController.getGlobalMainSettings();
@@ -1731,6 +1721,34 @@ public class SharedConfig {
         return devicePerformanceClass;
     }
 
+    public static int getNetworkPerformanceClass() {
+        final int known = networkPerformanceClass;
+        if (known >= PERFORMANCE_CLASS_LOW && known <= PERFORMANCE_CLASS_HIGH) return known;
+        final Context app = ApplicationLoader.applicationContext;
+        if (app != null && networkPerformancePending.compareAndSet(false, true)) {
+            try {
+                java.util.concurrent.ForkJoinPool.commonPool().execute(() -> {
+                    try {
+                        int measured = measureDevicePerformanceClass();
+                        networkPerformanceClass = measured;
+                        if (Build.FINGERPRINT != null) {
+                            app.getSharedPreferences("mainconfig", Context.MODE_PRIVATE).edit()
+                                    .putInt("networkPerformanceClassV1", measured)
+                                    .putString("networkPerformanceFingerprintV1", Build.FINGERPRINT).apply();
+                        }
+                    } catch (RuntimeException unavailable) {
+                        if (BuildVars.LOGS_ENABLED) FileLog.d("Optional device performance metadata unavailable");
+                    } finally {
+                        networkPerformancePending.set(false);
+                    }
+                });
+            } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+                networkPerformancePending.set(false);
+            }
+        }
+        return -1;
+    }
+
     public static int measureDevicePerformanceClass() {
         int androidVersion = Build.VERSION.SDK_INT;
         int cpuCount = ConnectionsManager.CPU_COUNT;
@@ -1748,15 +1766,13 @@ public class SharedConfig {
         int totalCpuFreq = 0;
         int freqResolved = 0;
         for (int i = 0; i < cpuCount; i++) {
-            try {
-                RandomAccessFile reader = new RandomAccessFile(String.format(Locale.ENGLISH, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", i), "r");
+            try (RandomAccessFile reader = new RandomAccessFile("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq", "r")) {
                 String line = reader.readLine();
                 if (line != null) {
                     totalCpuFreq += Utilities.parseInt(line) / 1000;
                     freqResolved++;
                 }
-                reader.close();
-            } catch (Throwable ignore) {}
+            } catch (java.io.IOException | RuntimeException ignore) {}
         }
         int maxCpuFreq = freqResolved == 0 ? -1 : (int) Math.ceil(totalCpuFreq / (float) freqResolved);
 
@@ -1833,6 +1849,7 @@ public class SharedConfig {
     public static boolean canBlurChat() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP;
     }
+
     public static boolean canUseLiquidGlass() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && canBlurChat();
     }
@@ -1894,14 +1911,6 @@ public class SharedConfig {
         return getDevicePerformanceClass() <= PERFORMANCE_CLASS_AVERAGE;
     }
 
-    public static void toggleRoundCamera() {
-        bigCameraForRound = !bigCameraForRound;
-        ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE)
-                .edit()
-                .putBoolean("bigCameraForRound", bigCameraForRound)
-                .apply();
-    }
-
     public static void toggleUseNewBlur() {
         useNewBlur = !useNewBlur;
         ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE)
@@ -1910,16 +1919,7 @@ public class SharedConfig {
                 .apply();
     }
 
-    public static boolean isUsingCamera2(int currentAccount) {
-        return useCamera2Force == null ? !MessagesController.getInstance(currentAccount).androidDisableRoundCamera2 : useCamera2Force;
-    }
 
-    public static void toggleUseCamera2(int currentAccount) {
-        ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE)
-                .edit()
-                .putBoolean("useCamera2Force_2", useCamera2Force = !isUsingCamera2(currentAccount))
-                .apply();
-    }
 
     @Deprecated
     public static int getLegacyDevicePerformanceClass() {
@@ -1953,6 +1953,7 @@ public class SharedConfig {
         return legacyDevicePerformanceClass;
     }
 
+
     public static boolean drawActionBarShadow = true;
 
     private static void loadDebugConfig(SharedPreferences preferences) {
@@ -1963,5 +1964,7 @@ public class SharedConfig {
         SharedPreferences pref = ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE);
         pref.edit().putBoolean("drawActionBarShadow", drawActionBarShadow);
     }
+
+
 
 }

@@ -189,6 +189,16 @@ public class GroupCallPipContent implements PipContent {
         return best;
     }
 
+    private static long pickParticipant(@NonNull ChatObject.Call call, long selfId) {
+        for (int i = 0; i < call.sortedParticipants.size(); i++) {
+            final long peerId = MessageObject.getPeerId(call.sortedParticipants.get(i).peer);
+            if (peerId != selfId) {
+                return peerId;
+            }
+        }
+        return selfId;
+    }
+
     private void planAspect() {
         if (mosaic != null) {
             return;
@@ -216,6 +226,7 @@ public class GroupCallPipContent implements PipContent {
         }
     }
 
+
     private float getAspect() {
         return mosaic != null ? mosaic.containerAspect : plannedAspect;
     }
@@ -234,6 +245,7 @@ public class GroupCallPipContent implements PipContent {
     public int getPriority() {
         return PRIORITY;
     }
+
 
     @Override
     public boolean needsPipOutsideApp() {
@@ -262,6 +274,7 @@ public class GroupCallPipContent implements PipContent {
         outScreenRect.setEmpty();
     }
 
+
     @Override
     public void getSystemActions(@NonNull List<PipAction> out, int maxActions) {
         if (isCurrentOwner()) CallPipActions.build(out, maxActions, true);
@@ -273,6 +286,7 @@ public class GroupCallPipContent implements PipContent {
         CallPipActions.perform(actionId, true);
         AndroidUtilities.runOnUIThread(GroupCallPipContent::update, 300);
     }
+
 
     @Override
     public View createSystemView(@NonNull Context context) {
@@ -567,8 +581,12 @@ public class GroupCallPipContent implements PipContent {
                 avatarPeerId = speakerId;
             } else if (lastSpeakerId != 0 && call.participants.get(lastSpeakerId) != null) {
                 avatarPeerId = lastSpeakerId;
-            } else {
+            } else if (service.getChat() != null) {
                 avatarPeerId = -service.getChat().id;
+            } else if (call.chatId > 0) {
+                avatarPeerId = -call.chatId;
+            } else {
+                avatarPeerId = pickParticipant(call, selfId);
             }
             for (Tile tile : tiles) {
                 tile.updateState(service, call, now, avatarPeerId);
@@ -1086,6 +1104,7 @@ public class GroupCallPipContent implements PipContent {
             nameView.setText(name);
         }
 
+
         void captureFrom(float progress) {
             getRect(progress, fromRect);
             fromShown = getShown(progress);
@@ -1174,6 +1193,7 @@ public class GroupCallPipContent implements PipContent {
             }
         }
     }
+
 
     @Override
     public boolean isPlaying() {

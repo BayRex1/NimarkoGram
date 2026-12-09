@@ -1,5 +1,4 @@
 /* Modifications Copyright (C) 2026 Ettacent */
-
 /*
  * This is the source code of Telegram for Android v. 5.x.x.
  * It is licensed under GNU GPL v. 2 or later.
@@ -100,7 +99,6 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
 
     private int rowCount;
     private int nimarkoVpnRow;
-    private int nimarkoVlessRow;
     private int nimarkoVpnInfoRow;
     @Keep
     private int useProxyRow;
@@ -275,8 +273,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 boolean transportConnected = currentConnectionState == ConnectionsManager.ConnectionStateConnected
                         || currentConnectionState == ConnectionsManager.ConnectionStateUpdating;
                 if (isOwnWsBypass(currentInfo)) {
-                    transportConnected = transportConnected && app.nimarkogram.messenger.wsbypass.WsBypassController.STATE_RUNNING.equals(
-                            app.nimarkogram.messenger.wsbypass.WsBypassController.getInstance().getConnectionState());
+                    transportConnected = transportConnected && app.nimarkogram.messenger.distribution.ClientRelays.transportConnected();
                 }
                 if (transportConnected) {
                     colorKey = Theme.key_windowBackgroundWhiteBlueText6;
@@ -345,12 +342,14 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             });
             statusAnimator.start();
         }
+
         private void applyStatusColor(int value) {
             valueTextView.setTextColor(value);
             if (checkDrawable != null) {
                 checkDrawable.setColorFilter(new PorterDuffColorFilter(value, PorterDuff.Mode.MULTIPLY));
             }
         }
+
         private void cancelStatusAnimator() {
             if (statusAnimator != null) {
                 ValueAnimator animator = statusAnimator;
@@ -402,6 +401,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 animator.cancel();
             }
         }
+
         private void applySelectionProgress(float progress) {
             selectionProgress = progress;
             float x = (LocaleController.isRTL ? -AndroidUtilities.dp(32) : AndroidUtilities.dp(32)) * progress;
@@ -416,6 +416,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             checkImageView.setScaleY(1f - progress * 0.5f);
             checkImageView.setAlpha(1f - progress);
         }
+
         public void setItemSelected(boolean selected, boolean animated) {
             if (selected == isSelected) {
                 return;
@@ -451,6 +452,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             });
             checkAnimator.start();
         }
+
         private void cancelCheckAnimator() {
             if (checkAnimator != null) {
                 ValueAnimator animator = checkAnimator;
@@ -458,6 +460,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 animator.cancel();
             }
         }
+
         private void applyCheckProgress(float progress) {
             checkProgress = progress;
             valueTextView.setCompoundDrawablePadding(Math.round(AndroidUtilities.dp(6) * progress));
@@ -478,23 +481,28 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                         icon.draw(canvas);
                         canvas.restoreToCount(save);
                     }
+
                     @Override
                     public void setAlpha(int alpha) {
                         icon.setAlpha(alpha);
                     }
+
                     @Override
                     public void setColorFilter(ColorFilter colorFilter) {
                         icon.setColorFilter(colorFilter);
                         invalidateSelf();
                     }
+
                     @Override
                     public int getOpacity() {
                         return PixelFormat.TRANSLUCENT;
                     }
+
                     @Override
                     public int getIntrinsicWidth() {
                         return icon.getIntrinsicWidth();
                     }
+
                     @Override
                     public int getIntrinsicHeight() {
                         return icon.getIntrinsicHeight();
@@ -535,6 +543,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             checkBox.setVisibility(isSelectionEnabled ? VISIBLE : GONE);
             super.onDetachedFromWindow();
         }
+
         @Override
         protected void onDraw(Canvas canvas) {
             canvas.drawLine(LocaleController.isRTL ? 0 : AndroidUtilities.dp(20), getMeasuredHeight() - 1, getMeasuredWidth() - (LocaleController.isRTL ? AndroidUtilities.dp(20) : 0), getMeasuredHeight() - 1, Theme.dividerPaint);
@@ -625,13 +634,9 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 org.telegram.messenger.browser.Browser.openUrl(getParentActivity(), "https://t.me/NimarkoVPN_Bot");
                 return;
             }
-            if (position == nimarkoVlessRow) {
-                org.telegram.messenger.browser.Browser.openUrl(getParentActivity(), "https://t.me/NimarkoVlessBot");
-                return;
-            }
             if (position == useProxyRow) {
                 if (useProxySettings && isOwnWsBypass(SharedConfig.currentProxy)) {
-                    app.nimarkogram.messenger.wsbypass.WsBypassController.getInstance().setEnabled(false);
+                    app.nimarkogram.messenger.distribution.ClientRelays.disable();
                     reconcileProxyState();
                     updateRows(true);
                     return;
@@ -696,9 +701,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     listAdapter.toggleSelected(position);
                     return;
                 }
-                SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
-                if (!isOwnWsBypass(info) && app.nimarkogram.messenger.wsbypass.WsBypassConfig.enabled) {
-                    app.nimarkogram.messenger.wsbypass.WsBypassController.getInstance().setEnabled(false);
+                SharedConfig.ProxyInfo info = proxyAt(position);
+                if (info == null || !(view instanceof TextDetailProxyCell) || ((TextDetailProxyCell) view).currentInfo != info) return;
+                if (!isOwnWsBypass(info) && app.nimarkogram.messenger.distribution.ClientRelays.enabled()) {
+                    app.nimarkogram.messenger.distribution.ClientRelays.disable();
                 }
                 useProxySettings = true;
                 SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
@@ -872,7 +878,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         AndroidUtilities.runOnUIThread(rowsUpdateRunnable);
     }
 
+    private SharedConfig.ProxyInfo proxyAt(int position) {
+        int start = proxyStartRow;
+        List<SharedConfig.ProxyInfo> snapshot = proxyList;
+        int index = position - start;
+        return start >= 0 && position < proxyEndRow && index >= 0 && index < snapshot.size() ? snapshot.get(index) : null;
+    }
+
     private void updateRows(boolean notify) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            AndroidUtilities.runOnUIThread(() -> updateRows(notify));
+            return;
+        }
         if (fragmentDestroyed) {
             return;
         }
@@ -892,12 +909,19 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     }
 
     private void updateRowsInternal(boolean notify) {
+        final List<SharedConfig.ProxyInfo> order;
+        if (notify) {
+            synchronized (SharedConfig.getProxyListSync()) {
+                order = new ArrayList<>(SharedConfig.proxyList);
+            }
+        } else {
+            order = proxyList;
+        }
         rowCount = 0;
         nimarkoVpnRow = rowCount++;
-        nimarkoVlessRow = rowCount++;
         nimarkoVpnInfoRow = rowCount++;
         useProxyRow = rowCount++;
-        if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.currentProxy.getSettings().getType() != ProxySettings.Type.WEB && SharedConfig.proxyList.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
+        if (useProxySettings && SharedConfig.currentProxy != null && SharedConfig.currentProxy.getSettings().getType() != ProxySettings.Type.WEB && order.size() > 1 && IS_PROXY_ROTATION_AVAILABLE) {
             rotationRow = rowCount++;
             if (SharedConfig.proxyRotationEnabled) {
                 rotationTimeoutRow = rowCount++;
@@ -919,12 +943,11 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         connectionsHeaderRow = rowCount++;
 
         if (notify) {
-            proxyList.clear();
-            proxyList.addAll(SharedConfig.proxyList);
+            final List<SharedConfig.ProxyInfo> sorted = new ArrayList<>(order);
 
             boolean checking = false;
             if (!wasCheckedAllList) {
-                for (SharedConfig.ProxyInfo info : proxyList) {
+                for (SharedConfig.ProxyInfo info : sorted) {
                     if (info.checking || info.availableCheckTime == 0) {
                         checking = true;
                         break;
@@ -936,7 +959,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             }
 
             boolean isChecking = checking;
-            Collections.sort(proxyList, (o1, o2) -> {
+            Collections.sort(sorted, (o1, o2) -> {
                 long bias1 = SharedConfig.currentProxy == o1 ? -200000 : 0;
                 if (!o1.available) {
                     bias1 += 100000;
@@ -945,9 +968,10 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 if (!o2.available) {
                     bias2 += 100000;
                 }
-                return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o1) * 10000L : o1.ping + bias1,
-                        isChecking && o2 != SharedConfig.currentProxy ? SharedConfig.proxyList.indexOf(o2) * 10000L : o2.ping + bias2);
+                return Long.compare(isChecking && o1 != SharedConfig.currentProxy ? order.indexOf(o1) * 10000L : o1.ping + bias1,
+                        isChecking && o2 != SharedConfig.currentProxy ? order.indexOf(o2) * 10000L : o2.ping + bias2);
             });
+            proxyList = sorted;
         }
 
         if (!proxyList.isEmpty()) {
@@ -991,14 +1015,12 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     private void checkProxyList() {
         for (int a = 0, count = proxyList.size(); a < count; a++) {
             final SharedConfig.ProxyInfo proxyInfo = proxyList.get(a);
-            if (proxyInfo.checking || SystemClock.elapsedRealtime() - proxyInfo.availableCheckTime < 2 * 60 * 1000) {
+            if (proxyInfo.checking || ProxyRotationController.isCheckRecent(proxyInfo.availableCheckTime, SystemClock.elapsedRealtime())) {
                 continue;
             }
             if (isOwnWsBypass(proxyInfo)) {
                 proxyInfo.checking = false;
-                app.nimarkogram.messenger.wsbypass.WsBypassCore core =
-                        app.nimarkogram.messenger.wsbypass.WsBypassCore.getInstance();
-                proxyInfo.available = core.isRunning() && core.isAcceptThreadAlive();
+                proxyInfo.available = app.nimarkogram.messenger.distribution.ClientRelays.localProxyAvailable();
                 proxyInfo.availableCheckTime = SystemClock.elapsedRealtime();
                 if (!proxyInfo.available) {
                     proxyInfo.ping = 0;
@@ -1023,9 +1045,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     }
 
     private static boolean isOwnWsBypass(SharedConfig.ProxyInfo p) {
-        return p != null
-                && app.nimarkogram.messenger.wsbypass.WsBypassCore.LOCAL_PROXY_HOST.equals(p.getSettings().getAddress())
-                && p.getSettings().getPort() == app.nimarkogram.messenger.wsbypass.WsBypassConfig.localPort;
+        return app.nimarkogram.messenger.distribution.ClientRelays.owns(p);
     }
 
     @Override
@@ -1092,6 +1112,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             useProxyForCalls = false;
         }
     }
+
     private boolean canUseProxyForCalls() {
         SharedConfig.ProxyInfo current = SharedConfig.currentProxy;
         if (!useProxySettings || current == null) {
@@ -1100,6 +1121,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         ProxySettings settings = current.getSettings();
         return settings.getType() == ProxySettings.Type.SOCKS5 && settings.isValid();
     }
+
     private static String callsString(String key, String fallback) {
         String value = LocaleController.getString(key);
         return TextUtils.isEmpty(value) || value.startsWith("LOC_ERR") ? fallback : value;
@@ -1194,10 +1216,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         }
 
         public void toggleSelected(int position) {
-            if (position < proxyStartRow || position >= proxyEndRow) {
-                return;
-            }
-            SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
+            SharedConfig.ProxyInfo info = proxyAt(position);
+            if (info == null) return;
             if (isOwnWsBypass(info)) {
                 return;
             }
@@ -1255,13 +1275,8 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 }
                 case VIEW_TYPE_PROMO: {
                     TextCell cell = (TextCell) holder.itemView;
-                    if (position == nimarkoVpnRow) {
-                        cell.setTextAndColorfulIcon(getString(R.string.NM_ProxyVpnPromo),
-                                R.drawable.pill_proxy, Theme.getColor(Theme.key_statisticChartLine_green), true);
-                    } else if (position == nimarkoVlessRow) {
-                        cell.setTextAndColorfulIcon(getString(R.string.NM_ProxyVlessPromo),
-                                R.drawable.shield_network_filled_solar, Theme.getColor(Theme.key_statisticChartLine_blue), false);
-                    }
+                    cell.setTextAndColorfulIcon(getString(R.string.NM_ProxyVpnPromo),
+                            R.drawable.pill_proxy, Theme.getColor(Theme.key_statisticChartLine_green), false);
                     break;
                 }
                 case VIEW_TYPE_HEADER: {
@@ -1290,16 +1305,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                     } else if (position == rotationTimeoutInfoRow) {
                         cell.setText(getString(R.string.ProxyRotationTimeoutInfo));
                     } else if (position == nimarkoVpnInfoRow) {
-                        cell.setText(getString(R.string.NM_ProxyVpnPromo_Desc));
+                        cell.setText(getString(R.string.NM_ProxyVpnBotInfo));
                     }
                     break;
                 }
                 case VIEW_TYPE_PROXY_DETAIL: {
                     TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
-                    SharedConfig.ProxyInfo info = proxyList.get(position - proxyStartRow);
+                    SharedConfig.ProxyInfo info = proxyAt(position);
+                    cell.setVisibility(info == null ? View.INVISIBLE : View.VISIBLE);
+                    if (info == null) break;
                     cell.setProxy(info);
                     cell.setChecked(SharedConfig.currentProxy == info);
-                    cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), false);
+                    cell.setItemSelected(selectedItems.contains(info), false);
                     cell.setSelectionEnabled(!selectedItems.isEmpty(), false);
                     break;
                 }
@@ -1327,8 +1344,13 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
         public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position, @NonNull List payloads) {
             if (holder.getItemViewType() == VIEW_TYPE_PROXY_DETAIL && !payloads.isEmpty()) {
                 TextDetailProxyCell cell = (TextDetailProxyCell) holder.itemView;
+                SharedConfig.ProxyInfo info = proxyAt(position);
+                if (info == null || cell.currentInfo != info) {
+                    onBindViewHolder(holder, position);
+                    return;
+                }
                 if (payloads.contains(PAYLOAD_SELECTION_CHANGED)) {
-                    cell.setItemSelected(selectedItems.contains(proxyList.get(position - proxyStartRow)), true);
+                    cell.setItemSelected(selectedItems.contains(info), true);
                 }
                 if (payloads.contains(PAYLOAD_SELECTION_MODE_CHANGED)) {
                     cell.setSelectionEnabled(!selectedItems.isEmpty(), true);
@@ -1370,7 +1392,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
             int position = holder.getAdapterPosition();
             if (position == RecyclerView.NO_POSITION) return false;
             if (position == callsRow) return canUseProxyForCalls();
-            return position == nimarkoVpnRow || position == nimarkoVlessRow || position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
+            return position == nimarkoVpnRow || position == useProxyRow || position == rotationRow || position == proxyAddRow || position == deleteAllRow || position >= proxyStartRow && position < proxyEndRow;
         }
 
         @Override
@@ -1439,22 +1461,18 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return -11;
             } else if (position == nimarkoVpnRow) {
                 return -12;
-            } else if (position == nimarkoVlessRow) {
-                return -13;
             } else if (position == nimarkoVpnInfoRow) {
                 return -14;
-            } else if (position >= proxyStartRow && position < proxyEndRow) {
-                return proxyList.get(position - proxyStartRow).hashCode();
-            } else {
-                return -7;
             }
+            SharedConfig.ProxyInfo info = proxyAt(position);
+            return info == null ? Long.MIN_VALUE + position : info.hashCode();
         }
 
         @Override
         public int getItemViewType(int position) {
             if (position == useProxyShadowRow || position == proxyShadowRow) {
                 return VIEW_TYPE_SHADOW;
-            } else if (position == nimarkoVpnRow || position == nimarkoVlessRow) {
+            } else if (position == nimarkoVpnRow) {
                 return VIEW_TYPE_PROMO;
             } else if (position == proxyAddRow || position == deleteAllRow) {
                 return VIEW_TYPE_TEXT_SETTING;
@@ -1466,7 +1484,7 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
                 return VIEW_TYPE_HEADER;
             } else if (position == rotationTimeoutRow) {
                 return VIEW_TYPE_SLIDE_CHOOSER;
-            } else if (position >= proxyStartRow && position < proxyEndRow) {
+            } else if (proxyAt(position) != null) {
                 return VIEW_TYPE_PROXY_DETAIL;
             } else {
                 return VIEW_TYPE_INFO;
@@ -1489,16 +1507,24 @@ public class ProxyListActivity extends BaseFragment implements NotificationCente
     public ArrayList<ThemeDescription> getThemeDescriptions() {
         ArrayList<ThemeDescription> themeDescriptions = new ArrayList<>();
 
+
+
+
+
+
         themeDescriptions.add(new ThemeDescription(listView, ThemeDescription.FLAG_TEXTCOLOR | ThemeDescription.FLAG_CHECKTAG | ThemeDescription.FLAG_IMAGECOLOR, new Class[]{TextDetailProxyCell.class}, new String[]{"valueTextView"}, null, null, null, Theme.key_windowBackgroundWhiteBlueText6));
         themeDescriptions.add(new ThemeDescription(listView, ThemeDescription.FLAG_TEXTCOLOR | ThemeDescription.FLAG_CHECKTAG | ThemeDescription.FLAG_IMAGECOLOR, new Class[]{TextDetailProxyCell.class}, new String[]{"valueTextView"}, null, null, null, Theme.key_windowBackgroundWhiteGrayText2));
         themeDescriptions.add(new ThemeDescription(listView, ThemeDescription.FLAG_TEXTCOLOR | ThemeDescription.FLAG_CHECKTAG | ThemeDescription.FLAG_IMAGECOLOR, new Class[]{TextDetailProxyCell.class}, new String[]{"valueTextView"}, null, null, null, Theme.key_windowBackgroundWhiteGreenText));
         themeDescriptions.add(new ThemeDescription(listView, ThemeDescription.FLAG_TEXTCOLOR | ThemeDescription.FLAG_CHECKTAG | ThemeDescription.FLAG_IMAGECOLOR, new Class[]{TextDetailProxyCell.class}, new String[]{"valueTextView"}, null, null, null, Theme.key_text_RedRegular));
+
+
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{TextCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrack));
         themeDescriptions.add(new ThemeDescription(listView, 0, new Class[]{TextCheckCell.class}, new String[]{"checkBox"}, null, null, null, Theme.key_switchTrackChecked));
 
 
         return themeDescriptions;
     }
+
     @Override
     public void addThemeColorKeys(HashSet<Integer> keys) {
         super.addThemeColorKeys(keys);

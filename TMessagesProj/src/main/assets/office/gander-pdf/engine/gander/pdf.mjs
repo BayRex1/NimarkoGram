@@ -6,6 +6,17 @@ import * as officeSearch from "./search-text.mjs";
 import { pageSample, looksLikeDiagram, releaseProbe } from "./night-core.mjs";
 import { NightPipeline } from "./night-client.mjs";
 import { extraPixels as nightExtraPixels } from "./night-protocol.mjs";
+import { RasterCanvasFactory, RasterWorkBudget } from "./raster-canvas.mjs";
+
+var officeRasterFactory = null;
+class OfficeRasterCanvasFactory extends RasterCanvasFactory {
+  constructor(options) {
+    super({ ...options, canRetain: pixels => officeRasterPixels() + pixels <= OFFICE_MAX_PIXELS });
+    officeRasterFactory = this;
+  }
+}
+var officeRasterBudget = new RasterWorkBudget(() => performance.now(), () => officeRenderMoving());
+var officeStopRasterBudget = officeRasterBudget.listen(window, window.visualViewport);
 
 
 
@@ -89,6 +100,7 @@ function officeBaseDimensions(unscaled) {
 
 var officeLostCanvases = new WeakMap();
 function officeTrackCanvas(slot, canvas) {
+  canvas.nimarkoBudget = () => officeRasterBudget.value();
   canvas.addEventListener("contextlost", function () {
     officeLostCanvases.set(canvas, false);
   });
@@ -286,11 +298,12 @@ function officePresent(slot, canvas, previous) {
 
   try {
     var bounds = window.officePdfVisibleBounds();
-    if (officeDidReady && !officeClosed && !officePaused && !document.hidden &&
-    bounds.behavior === "smooth" && officeReveals.size < OFFICE_MAX_REVEALS &&
-    typeof canvas.animate === "function") {
+    if (officeDidReady && !officeClosed && !officePaused && !document.hidden) {
       var r = canvas.getBoundingClientRect();
-      if (r.bottom > bounds.top && r.top < bounds.bottom && r.right > bounds.left && r.left < bounds.right) {
+      var visible = r.bottom > bounds.top && r.top < bounds.bottom && r.right > bounds.left && r.left < bounds.right;
+      if (visible) reportPage();
+      if (visible && bounds.behavior === "smooth" && officeReveals.size < OFFICE_MAX_REVEALS &&
+          typeof canvas.animate === "function") {
         var tile = canvas.className === "tile";
         var replacing = previous && previous.canvas.width > 0 && !officeLostCanvases.has(previous.canvas);
         var duration = tile || replacing ? 140 : 200;
@@ -332,7 +345,7 @@ function officeRasterPixels() {
     s.tile ? s.tile.canvas.width * s.tile.canvas.height : 0) + (
     s.retiring ? s.retiring.canvas.width * s.retiring.canvas.height : 0) + (
     s.pending ? s.pending.canvas.width * s.pending.canvas.height : 0);
-  }, 0) + officeNightPixels() + officePreviewPendingPixels;
+  }, 0) + officeNightPixels() + officePreviewPendingPixels + (officeRasterFactory ? officeRasterFactory.budgetPixels : 0);
 }
 
 var officePreviews = new Map();
@@ -420,6 +433,8 @@ function officePreviewRetain(slot) {
 
 function officeReservePixels(extra, keep) {
   if (officeRasterPixels() + extra <= OFFICE_MAX_PIXELS) return;
+  if (officeRasterFactory) officeRasterFactory.trim();
+  if (officeRasterPixels() + extra <= OFFICE_MAX_PIXELS) return;
   officeFinishReveals();
   if (officeRasterPixels() + extra <= OFFICE_MAX_PIXELS) return;
   if (officePreviewAdmission(extra, keep)) return;
@@ -438,9 +453,22 @@ function officeReservePixels(extra, keep) {
   if (officeRasterPixels() + extra > OFFICE_MAX_PIXELS) throw new Error('Raster budget');
 }
 
+var officePendingViewportRestore = null;
+function officeRestoreViewport(token) {
+  if (!Number.isSafeInteger(token) || officeClosed) return false;
+  officePendingViewportRestore = token;
+  officeVisible();
+  return officePendingViewportRestore === null;
+}
+
 function officeVisible() {
   if (!doc || officeClosed || officePaused) return;
   var vv = window.visualViewport;
+  var restoreToken = officePendingViewportRestore;
+  if (restoreToken !== null) {
+    if (document.hidden || !(vv && vv.width > 0 && vv.height > 0)) return;
+    if (officeDidReady) officeLayoutChanged();else restoreToken = null;
+  }
   var top = vv ? vv.offsetTop : 0;
   var bottom = top + (vv ? vv.height : innerHeight);
   var lo = 0,hi = slots.length - 1,from = slots.length;
@@ -449,9 +477,21 @@ function officeVisible() {
     if (officePageRect(slots[mid]).bottom > top) {from = mid;hi = mid - 1;} else
     lo = mid + 1;
   }
+  var seen = false;
   for (var i = from; i < slots.length; i++) {
-    if (officePageRect(slots[i]).top >= bottom) break;
-    want(slots[i]);
+    var slot = slots[i];
+    if (officePageRect(slot).top >= bottom) break;
+    seen = true;
+    var restore = restoreToken !== null && slot.restoreToken !== restoreToken;
+    if (restore) {
+      slot.restoreToken = restoreToken;
+      if (slot.tile) slot.tile.needsRepaint = true;
+    }
+    want(slot, restore);
+  }
+  if (seen && restoreToken !== null) {
+    officePendingViewportRestore = null;
+    scheduleRefine();
   }
   pump();
 }
@@ -499,6 +539,8 @@ function officePause(on) {
   if (officeClosed || officePaused === on) return;
   officePaused = on;
   if (on) {
+    officePendingViewportRestore = null;
+    officeRasterBudget.clear();
     officeInitialPlacement = null;
     officeNightPipe.cancel();
     officeCancelNavigation();
@@ -515,6 +557,7 @@ function officePause(on) {
       officeCancelText(s);
       shed(s.pending);s.pending = null;
     });
+    if (officeRasterFactory) officeRasterFactory.trim();
   } else {
     if (doc && PAGE_PITCH) {
       officeContinueInitialPage();
@@ -531,6 +574,8 @@ function officeClose() {
   if (officeClosed) return;
   officePause(true);
   officeClosed = true;
+  officeStopRasterBudget();
+  if (officeRasterFactory) { officeRasterFactory.close(); officeRasterFactory = null; }
   officePreviewClear();
   officeNightPipe.close();
   if (officeGeometryObserver) {officeGeometryObserver.disconnect();officeGeometryObserver = null;}
@@ -586,6 +631,7 @@ function officeReadingMode(on, preserve, changed) {
 function officeInstall() {
   window.OfficePdf = Object.freeze({
     setPaused: officePause,
+    restoreViewport: officeRestoreViewport,
     finishPresentation: officeFinishReveals,
     close: officeClose,
     night: setNight,
@@ -1053,13 +1099,13 @@ function distance(slot) {
   return Math.abs(r.top + r.height / 2 - window.innerHeight / 2);
 }
 
-function want(slot) {
+function want(slot, restore) {
   if (!officeClosed && !officePaused && slot.state === "drawn" && !slot.textReady &&
   !slot.textJob && slot.page && slot.unscaled) {
     officeQueueText(slot, slot.page, slot.unscaled.clone({ scale: PAGE_WIDTH / slot.unscaled.width }));
   }
   if (officeClosed || officePaused || slot.state !== "blank" &&
-  !(slot.state === "drawn" && officeBaseNeedsRefresh(slot))) return;
+  !(slot.state === "drawn" && (restore || officeBaseNeedsRefresh(slot)))) return;
   if (officePreviews.has(slot)) {
     var p = officePreviews.get(slot);officePreviews.delete(slot);officePreviews.set(slot, p);
 
@@ -1119,8 +1165,32 @@ function blank(slot) {
   }
 }
 
+function officePageVisible(slot, bounds) {
+  var rect = officePageRect(slot);
+  return rect.bottom > bounds.top && rect.top < bounds.bottom &&
+    rect.right > bounds.left && rect.left < bounds.right;
+}
+
+function officeYieldPreload(bounds) {
+  if (!officeDidReady || officeRenderMoving() || inFlight < officeNightLimit()) return;
+  var needed = queue.some(function (slot) {return officePageVisible(slot, bounds);}) ||
+    tileQueue.some(function (req) {return req.slot.state === 'drawn' && officePageVisible(req.slot, bounds);});
+  if (!needed) return;
+  slots.forEach(function (slot) {
+    if (!(slot.state === 'drawing' && !slot.navigationCancelled) && !slot.pending) return;
+    if (officePageVisible(slot, bounds)) return;
+    if (slot.state === 'drawing' && !slot.navigationCancelled) unwant(slot);
+    if (slot.pending) {
+      var pending = slot.pending;
+      slot.pending = null;
+      shed(pending);
+    }
+  });
+}
+
 function pump() {
   if (officeClosed || officePaused || !doc) return;
+  officeYieldPreload(window.officePdfVisibleBounds());
 
   {
     while (inFlight < officeNightLimit()) {
@@ -1340,7 +1410,6 @@ function draw(slot) {
     officeMaybeReady();
     scheduleRefine();
   }, function (error) {
-
     if (!officeClosed && !officePaused && error && error.name !== "RenderingCancelledException") window.officePdfFailure(error);
     officeAbandonBaseWork(slot);
   }).finally(function () {
@@ -1489,7 +1558,6 @@ function drawTile(req) {
     }).finally(function () {
       if (nightOutput) {nightOutput.dispose();nightOutput = null;}
     }).catch(function (error) {
-
       var retryLost = slot.pending === tile && officeCanvasLost(canvas, ctx);
       tile.task = null;
       if (slot.pending === tile) slot.pending = null;
@@ -1561,7 +1629,10 @@ function refine() {
   for (i = 0; i < chosen.length; i++) {
     var slot = chosen[i].slot;
     var box = chosen[i].box;
-    if (slot.state !== "drawn" || !slot.unscaled) {dropTile(slot);continue;}
+    if (slot.state !== "drawn" || !slot.unscaled) {
+      if (!slot.baseComplete) dropTile(slot);
+      continue;
+    }
     if (officeLostCanvases.has(slot.canvas)) {dropTile(slot);continue;}
     if (slot.tile && officeLostCanvases.get(slot.tile.canvas) === false) continue;
 
@@ -1600,7 +1671,7 @@ function refine() {
 }
 
 function covers(tile, vx, vy, vw, vh, k) {
-  if (!tile || officeLostCanvases.has(tile.canvas)) return false;
+  if (!tile || tile.needsRepaint || officeLostCanvases.has(tile.canvas)) return false;
   if (Math.abs(tile.k - k) > tile.k * 0.15) return false;
   return tile.x <= vx + 0.5 && tile.y <= vy + 0.5 &&
   tile.x + tile.w >= vx + vw - 0.5 && tile.y + tile.h >= vy + vh - 0.5;
@@ -2267,7 +2338,7 @@ function vwOpenDoc() {
     });
     officePdfWorker = new pdfjsLib.PDFWorker({ port: officeNativeWorker });
     var task = officeLoadingTask = pdfjsLib.getDocument(vwWithAssets({ data: buffer,
-      worker: officePdfWorker, password: window.officePdfTakePassword(),
+      CanvasFactory: OfficeRasterCanvasFactory, worker: officePdfWorker, password: window.officePdfTakePassword(),
       isEvalSupported: false, enableXfa: false, stopAtErrors: true,
       useSystemFonts: false, disableAutoFetch: true, disableStream: true }));
     task.onPassword = vwAskPassword;
