@@ -5,18 +5,16 @@ package app.nimarkogram.messenger.preferences;
 import android.widget.FrameLayout;
 import app.nimarkogram.messenger.infocards.preferences.InfoCardsPreferencesActivity;
 import org.telegram.messenger.browser.Browser;
+
 import android.content.Context;
 import android.text.TextUtils;
 import android.view.View;
 import android.widget.EditText;
 
-import app.nimarkogram.messenger.plugins.PluginsController;
-import app.nimarkogram.messenger.plugins.ui.PluginsActivity;
-import app.nimarkogram.messenger.plugins.ui.PluginsInfoActivity;
+import app.nimarkogram.messenger.distribution.ClientPlugins;
 import app.nimarkogram.messenger.utils.AppRestartHelper;
-import app.nimarkogram.messenger.wsbypass.preferences.WsBypassPreferencesActivity;
+import app.nimarkogram.messenger.distribution.ClientRelays;
 
-import app.nimarkogram.messenger.wsbypass.preferences.WlPreferencesActivity;
 import java.util.ArrayList;
 
 import org.telegram.messenger.LocaleController;
@@ -47,7 +45,6 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
     public static final int ID_DEBUG          = 21;
     private static final int ID_EXPERIMENTAL   = 22;
     public static final int ID_NIMARKO_MEDIA  = 23;
-    private static final int ID_CHERRYGRAM_FORK = 24;
     public static final int ID_BANNERS        = 25;
     public static final int ID_WSBYPASS       = 27;
     public static final int ID_TEXTANIM       = 28;
@@ -130,21 +127,23 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 R.drawable.msg_settings_solar, R.string.NM_Cat_General, R.string.NM_SettingsSummaryGeneral, "nimarko_general"));
         arrayList.add(category(ID_APPEARANCE, IconBackgroundColors.PURPLE,
                 R.drawable.msg_theme_solar, R.string.NM_Cat_Appearance, R.string.NM_SettingsSummaryAppearance, "nimarko_appearance"));
+        if (org.telegram.messenger.BuildConfig.NIMARKO_PLAY) arrayList.add(privacyCategory());
         arrayList.add(category(ID_CHATS, IconBackgroundColors.BLUE_DEEP,
                 R.drawable.msg_msgbubble3_solar, R.string.NM_Cat_Chats, R.string.NM_SettingsSummaryChats, "nimarko_chats"));
         arrayList.add(category(ID_CAMERA, IconBackgroundColors.CYAN,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_SettingsSummaryCamera, "nimarko_camera"));
         arrayList.add(UItem.asShadow(null));
 
-        arrayList.add(UItem.asHeader(LocaleController.getString(R.string.NM_SettingsSectionPrivacyNetwork)));
-        arrayList.add(category(ID_PRIVACY, IconBackgroundColors.GREEN,
-                R.drawable.msg_secret_solar, R.string.NM_Cat_Privacy, R.string.NM_SettingsSummaryPrivacy, "nimarko_privacy"));
-        arrayList.add(category(ID_WSBYPASS, IconBackgroundColors.BLUE_DEEP,
-                R.drawable.msg_satellite_solar, R.string.NM_WSB_Title, R.string.NM_SettingsSummaryBypass, "nimarko_wsbypass"));
-        arrayList.add(UItem.asShadow(null));
+        if (!org.telegram.messenger.BuildConfig.NIMARKO_PLAY) {
+            arrayList.add(UItem.asHeader(LocaleController.getString(R.string.NM_SettingsSectionPrivacyNetwork)));
+            arrayList.add(privacyCategory());
+            arrayList.add(category(ID_WSBYPASS, IconBackgroundColors.BLUE_DEEP,
+                    R.drawable.msg_satellite_solar, R.string.NM_WSB_Title, R.string.NM_SettingsSummaryBypass, "nimarko_wsbypass"));
+            arrayList.add(UItem.asShadow(null));
+        }
 
         arrayList.add(UItem.asHeader(LocaleController.getString(R.string.NM_SettingsSectionFeatures)));
-        if (PluginsController.isPluginEngineSupported()) {
+        if (ClientPlugins.supported()) {
             arrayList.add(category(ID_PLUGINS, IconBackgroundColors.PURPLE,
                     R.drawable.msg_plugins, R.string.Plugins, R.string.NM_SettingsSummaryPlugins, "nimarko_plugins"));
         }
@@ -168,6 +167,11 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
         arrayList.add(category(ID_RESTART, IconBackgroundColors.ORANGE_DEEP,
                 R.drawable.msg_retry_solar, R.string.NM_HUB_Restart, R.string.NM_SettingsSummaryRestart, "nimarko_restart"));
         arrayList.add(UItem.asShadow(null));
+    }
+
+    private UItem privacyCategory() {
+        return category(ID_PRIVACY, IconBackgroundColors.GREEN,
+                R.drawable.msg_secret_solar, R.string.NM_Cat_Privacy, R.string.NM_SettingsSummaryPrivacy, "nimarko_privacy");
     }
 
     private void fillSearchItems(ArrayList<UItem> items) {
@@ -214,21 +218,28 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
             @Override
             public void run() {
                 if (searchRefresh != this) return;
-            searchRefreshHost = null;
-            searchRefresh = null;
+                searchRefreshHost = null;
+                searchRefresh = null;
                 if (listView == host && !isFinished) updateSearchList(true);
             }
         };
         host.postOnAnimation(searchRefresh);
     }
+
     private void updateSearchList(boolean animated) {
         if (listView != null && listView.adapter != null) {
+            listView.cancelClickRunnables(true);
+            for (int i = 0; i < listView.getChildCount(); i++) {
+                View row = listView.getChildAt(i);
+                if (row.isPressed()) row.setPressed(false);
+            }
             listView.adapter.update(animated);
             if (listView.layoutManager != null) {
                 listView.layoutManager.scrollToPositionWithOffset(0, 0);
             }
         }
     }
+
     private void cancelSearchRefresh() {
         if (searchRefreshHost != null && searchRefresh != null) {
             searchRefreshHost.removeCallbacks(searchRefresh);
@@ -236,6 +247,7 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
         searchRefreshHost = null;
         searchRefresh = null;
     }
+
     @Override
     public void onFragmentDestroy() {
         cancelSearchRefresh();
@@ -257,6 +269,9 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
             case SettingsSearchIndex.SCREEN_CHATS:
                 fragment = ChatsPreferencesActivity.forSetting(entry.itemId);
                 break;
+            case SettingsSearchIndex.SCREEN_ROUND_VIDEO:
+                fragment = new org.telegram.ui.RoundVideoSettingsActivity();
+                break;
             case SettingsSearchIndex.SCREEN_CAMERA:
                 fragment = new CameraPreferencesActivity();
                 break;
@@ -264,10 +279,10 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 fragment = new PrivacyPreferencesActivity();
                 break;
             case SettingsSearchIndex.SCREEN_PLUGINS:
-                fragment = new PluginsActivity();
+                fragment = ClientPlugins.settings(false);
                 break;
             case SettingsSearchIndex.SCREEN_PLUGIN_SETTINGS:
-                fragment = new PluginsInfoActivity();
+                fragment = ClientPlugins.settings(true);
                 break;
             case SettingsSearchIndex.SCREEN_MEDIA:
                 fragment = new MediaPreferencesActivity();
@@ -276,10 +291,10 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 fragment = new BannerPreferencesActivity();
                 break;
             case SettingsSearchIndex.SCREEN_BYPASS:
-                fragment = new WsBypassPreferencesActivity();
+                fragment = ClientRelays.settings(false);
                 break;
             case SettingsSearchIndex.SCREEN_WHITELIST:
-                fragment = new WlPreferencesActivity();
+                fragment = ClientRelays.settings(true);
                 break;
             case SettingsSearchIndex.SCREEN_TEXT_ANIMATION:
                 fragment = new TextAnimPreferencesActivity();
@@ -366,7 +381,7 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 presentFragment(new PrivacyPreferencesActivity());
                 break;
             case ID_PLUGINS:
-                presentFragment(new PluginsActivity());
+                if (ClientPlugins.supported()) presentFragment(ClientPlugins.settings(false));
                 break;
             case ID_NIMARKO_MEDIA:
                 presentFragment(new MediaPreferencesActivity());
@@ -375,7 +390,7 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 presentFragment(new BannerPreferencesActivity());
                 break;
             case ID_WSBYPASS:
-                presentFragment(new WsBypassPreferencesActivity());
+                if (!org.telegram.messenger.BuildConfig.NIMARKO_PLAY) presentFragment(ClientRelays.settings(false));
                 break;
             case ID_PILLSTACK:
                 presentFragment(new InfoCardsPreferencesActivity());
@@ -399,10 +414,6 @@ public class MainPreferencesActivity extends BasePreferencesActivity {
                 Browser.openUrl(
                         getParentActivity() != null ? getParentActivity() : getContext(),
                         SOURCE_REPOSITORY_URL);
-                break;
-            case ID_CHERRYGRAM_FORK:
-                Browser.openUrl(getParentActivity(),
-                        "https://github.com/arslan4k1390/Cherrygram");
                 break;
             default:
                 break;

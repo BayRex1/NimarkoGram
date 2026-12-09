@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Modifications Copyright (C) 2026 Ettacent -->
 <resources>
+    <string name="Continue">Продолжить</string>
+    <string name="Retry">Повторить</string>
     <string name="UseProxyWeb">WEB-прокси</string>
     <string name="UseProxyWebInfo">WEB-прокси использует HTTPS-страницу в отдельном WebView. Укажите имя хоста без схемы и пути, а также 16-байтовый секрет MTProxy. Это экспериментальная реализация для тестирования при открытом приложении. Требуется актуальная версия Android System WebView.</string>
     <string name="AppName">MofGram</string>
@@ -305,7 +307,7 @@
     <string name="PluginsDocumentation">Документация</string>
     <string name="PluginsTrusted">Доверенные плагины</string>
     <string name="ForkedByNimarko">Форкнуто Nimarko</string>
-    <string name="PluginsPoweredBy">Движок плагинов адаптирован из &lt;a href="https://github.com/exteraSquad/exteraGram"&gt;exteraGram&lt;/a&gt;.</string>
+    <string name="PluginsPoweredBy"><![CDATA[<a href="https://docs.nimarko.org/">Документация · NimarkoGram</a>]]></string>
     <string name="PluginsNotFound">Плагины ещё не установлены.</string>
     <string name="PluginNoDescription">Нет описания</string>
     <string name="PluginNoAuthor">Автор неизвестен</string>
@@ -326,7 +328,7 @@
     <string name="PluginsDisableAll">Отключить все</string>
     <string name="PluginsDisableAllConfirm">Вы уверены, что хотите отключить все плагины?</string>
     <string name="PluginsDisabledN">Отключено плагинов: %d</string>
-    <string name="PluginsPySdkOffline">Python SDK недоступен в офлайн-режиме</string>
+    <string name="PluginsPySdkOffline">Онлайн-обновления Python SDK в NimarkoGram отключены.</string>
     <string name="PluginsRestartEngine">Перезапустить движок плагинов</string>
     <string name="PluginsRestartingEngine">Перезапуск движка плагинов…</string>
     <string name="PluginsSafeModeOff">Безопасный режим выключен</string>
@@ -461,7 +463,6 @@
     <string name="NM_MM_CompactView_Desc">Отображает основные действия сообщения в компактном виде в нижней части меню.</string>
     <string name="NM_MM_CompactView_Dot">Точка рядом с кнопкой означает, что у неё есть действие по долгому нажатию.</string>
 
-    <!-- CG-faithful additions -->
     <string name="NM_AP_IconReplacements">Пакет иконок</string>
     <string name="NM_AP_Folders">Папки</string>
     <string name="NM_AP_BottomTabs">Органайзер нижних вкладок</string>
@@ -500,7 +501,7 @@
 
     <string name="NM_CMS_JumpToBeginning">В начало</string>
     <string name="NM_CMS_DeleteAllFromSelf">Удалить мои сообщения</string>
-    <string name="NM_CMS_TelegramBrowser">Telegram Browser</string>
+    <string name="NM_CMS_TelegramBrowser">Встроенный браузер</string>
     <string name="NM_CMS_AdminActions">Действия для админов</string>
     <string name="NM_CMS_AdminActions_Desc">Выберите, какие пункты администратора отображаются в меню чата для групп и каналов, которыми вы управляете.</string>
 
@@ -540,7 +541,7 @@
     <string name="NM_MS_PremiumHeader">Telegram Premium</string>
     <string name="NM_MS_ActionsHeader">Действия</string>
 
-    <string name="NM_MM_MessageMenuItems">Элементы меню сообщения</string>
+    <string name="NM_MM_MessageMenuItems">Пункты меню</string>
     <string name="NM_MM_Miscellaneous">Прочее</string>
 
     <string name="NM_CA_TypeHeader">Тип камеры</string>
@@ -621,7 +622,6 @@
     <string name="NM_FO_FoldersAtBottom">Показывать папки снизу</string>
     <string name="NM_FO_FoldersAtBottom_Desc">Переносит вкладки папок вниз списка чатов.</string>
 
-    <!-- NG-extension: per-folder customisation (no CG analog) -->
     <string name="NM_Folder_Color">Цвет папки</string>
     <string name="NM_Folder_Color_Desc">Выберите цвет акцента для индикатора активной вкладки. Оставьте пустым, чтобы использовать цвет темы.</string>
     <string name="NM_Folder_Color_Reset">Сбросить до цвета темы</string>
@@ -649,7 +649,7 @@
     <string name="NM_BT_ForceOpenChats_Desc">Кнопка поиска всегда ищет по чатам.</string>
     <string name="NM_BT_LayoutFooterDesc">Нажмите, чтобы включить/отключить, удерживайте и перетаскивайте, чтобы изменить порядок.</string>
     <string name="NM_BT_ShowSearchInTabs">Поиск рядом с вкладками</string>
-    <string name="NM_BT_ShowSearchInTabs_Desc">Показывать круглую кнопку поиска рядом с нижней панелью вкладок. Долгое нажатие открывает архив чатов.</string>
+    <string name="NM_BT_ShowSearchInTabs_Desc">Удерживайте кнопку, чтобы открыть архив чатов.</string>
     <string name="NM_BT_EditorHeader">Вкладки</string>
     <string name="NM_BT_EditorFooter">Нажмите на вкладку, чтобы включить или выключить её. Долгое нажатие — перетащить.</string>
     <string name="NM_BT_ResetOrder">Сбросить порядок</string>
@@ -923,7 +923,7 @@
     <string name="NM_MZ_GifsAmplifier">GIF</string>
     <string name="NM_MZ_MediaAmplifier">Фото и видео</string>
     <string name="NM_MZ_MediaAmplifier_Hint">Примечание: фото и видео могут быть уменьшены по ширине чата.</string>
-    <string name="NM_MZ_LargerVoiceMessages">Адаптивная длина аудиосообщений</string>
+    <string name="NM_MZ_LargerVoiceMessages">Длинные голосовые шире</string>
 
     <!-- Privacy -->
     <string name="NM_PR_LockedChats">Защищённые чаты</string>
@@ -934,7 +934,6 @@
     <string name="NM_PR_LockedChatsTtl_15Min">Через 15 минут</string>
     <string name="NM_PR_LockedChatsTtl_UntilRestart">До перезапуска</string>
 
-    <!-- Misc CG flag-gap audit (Wave-N) -->
     <string name="NM_CH_UnarchiveOnSwipe">Разархивировать чат по свайпу</string>
     <string name="NM_CH_SortByUnread">Сначала непрочитанные</string>
     <string name="NM_CH_ShowSearchInTabs">Показать поиск в табах</string>
@@ -968,7 +967,6 @@
     <string name="NM_CH_SearchFilter_Geolocation">Геолокация</string>
     <string name="NM_CH_SearchFilter_Contacts">Контакты</string>
     <string name="NM_CH_SearchFilter_MyMentions">Мои упоминания</string>
-    <!-- NG: CG-parity additions (auto-injected; matches cg_strings.xml verbatim) -->
     <!-- Appearance -->
     <string name="AP_Header_Appearance">Внешний вид</string>
     <string name="AP_Header">Заголовок</string>
@@ -1091,11 +1089,11 @@
     <string name="NM_DisableCam_Desc">Кнопка камеры будет отображаться рядом с кнопкой галереи. \nНажатие откроет камеру Telegram, удержание — системную камеру.</string>
     <string name="NM_Header_Videomessages">Видеосообщения</string>
     <string name="NM_CameraDualCamera">Двойная камера</string>
-    <string name="NM_CameraDualCamera_Desc">Записывает видеосообщение на обеих камерах для более быстрого переключения между камерами во время записи. Использует больше батареи.</string>
+    <string name="NM_CameraDualCamera_Desc">Держит обе камеры наготове, чтобы быстрее переключаться между ними при записи видеосообщений. Расходует больше заряда.</string>
     <string name="NM_RearCam">Использовать заднюю камеру</string>
     <string name="NM_RearCam_Desc">Вместо фронтальной камеры при записи видеосообщений</string>
     <string name="NM_CameraUW">Начинать с ширика</string>
-    <string name="NM_CameraUW_Desc">Запись видеосообщений начнется со сверхширокоугольного объектива (если это поддерживает API вашего устройства)</string>
+    <string name="NM_CameraUW_Desc">Если запись видеосообщения начинается с задней камеры, используется сверхширокоугольный объектив, если он доступен.</string>
     <string name="NM_CameraStabilisation">Стабилизация камеры</string>
     <string name="NM_CAM_Improvements">Улучшения</string>
     <string name="NM_CAM_VideoQuality">Качество видео</string>
@@ -1129,18 +1127,16 @@
     <string name="NM_ZoomSliderPosition_Bottom">Снизу</string>
     <string name="NM_ZoomSliderPosition_Right">Справа</string>
     <string name="NM_ZoomSliderPosition_Left">Слева</string>
-    <string name="NM_CameraTypeSystem">Системная</string>
+    <string name="NM_CameraTypeSystem">Камера телефона</string>
     <string name="NM_DefaultCameraDesc">Встроенная камера Telegram.</string>
     <string name="NM_CameraXDesc">CameraX поддерживается только на <![CDATA[<a href="https://developer.android.com/training/camerax/devices">выбранных устройствах</a>]]>, эффекты и линзы зависят от Вашего производителя.</string>
-    <string name="NM_Camera2Desc">С Camera2 не будут работать все функции, которые скрываются при включении Camera2.</string>
-    <string name="NM_SystemCameraDesc">Позволяет получить доступ напрямую к системной камере (не применимо к видеосообщениям).</string>
+    <string name="NM_Camera2Desc"><![CDATA[Использует <b>Camera2</b> для фото, видео, историй и видеокружков.]]></string>
+    <string name="NM_SystemCameraDesc"><![CDATA[Открывает камеру телефона из <b>меню вложений</b>.]]></string>
     <!-- MAndP -->
     <string name="NM_MP_DisablePremiumStatuses_Desc">Скрывать Premium-статусы вне бокового меню</string>
     <string name="NM_ChooseFolderIcon">Выбрать иконку</string>
 
     <!-- ============================================================= -->
-    <!-- CG strings ported from Cherrygram res-cherrygram/cg_strings.xml -->
-    <!-- (verbatim, generic / non-branded entries only; ported 2026-05-22) -->
     <!-- ============================================================= -->
     <string name="CG_ChooseFolderIcon">Выберите иконку</string>
     <string name="CG_ClearFromCache">Удалить из кеша</string>
@@ -1238,7 +1234,7 @@
     <string name="NM_LargeVoiceMessages_Desc">Длина пузыря аудиосообщения будет зависеть от продолжительности записи и автоматически подстраиваться под ширину экрана.</string>
     <string name="NM_MainTabs_DoubleTap_Desc">Двойное нажатие на вкладку чатов открывает "Избранное". Двойное нажатие на вкладку профиля (или на Настройки, если вкладка профиля скрыта) переключает аккаунт.</string>
     <string name="NM_MainTabs_ForceOpenChats">Всегда искать в чатах</string>
-    <string name="NM_MainTabs_ForceOpenChats_Desc">Если включено, кнопка всегда открывает поиск по чатам. Если выключено - открывается поиск, доступный на текущем экране (например, по настройкам или контактам).</string>
+    <string name="NM_MainTabs_ForceOpenChats_Desc">Когда выключено, поиск идёт по открытому экрану.</string>
     <string name="NM_MainTabs_Layout">Вкладки</string>
     <string name="NM_MainTabs_Layout_Desc">Нажмите, чтобы включить/отключить, удерживайте и перетаскивайте, чтобы изменить порядок.</string>
     <string name="NM_MainTabs_OpenSettings">Открывать настройки свайпом</string>
@@ -1304,14 +1300,12 @@
     <string name="CG_SafeStars_buy_Telegram">Купить звёзды через Telegram</string>
     <!-- MofGram finish -->
 
-    <!-- NimarkoCameraXController extensions (NG-only, no CG equivalent) -->
     <string name="NM_Camera_HDR">HDR</string>
     <string name="NM_Camera_Night">Ночной режим</string>
     <string name="NM_Camera_SlowMo">Замедленная съёмка</string>
     <string name="NM_Camera_Exposure">Экспозиция</string>
     <string name="NM_Camera_AELocked">Экспозиция зафиксирована</string>
     <string name="NM_Camera_AFLocked">Фокус зафиксирован</string>
-    <!-- exteraGram-ported components: QR login (QrCodeLoginView) + subtitle picker (ChooseSubtitlesLayout) -->
     <string name="LoginQrTitle">Вход по QR-коду</string>
     <string name="LoginQrSubtitle">Откройте Telegram на телефоне, перейдите в Настройки &gt; Устройства &gt; Подключить устройство и отсканируйте этот код.</string>
     <string name="ChooseSubtitles">Выбрать субтитры</string>

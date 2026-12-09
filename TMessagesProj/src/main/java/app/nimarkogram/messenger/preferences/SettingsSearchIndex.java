@@ -7,10 +7,9 @@ import app.nimarkogram.messenger.infocards.InfoCardsConfig;
 import app.nimarkogram.messenger.banners.BannerConfig;
 import app.nimarkogram.messenger.banners.BannerController;
 import app.nimarkogram.messenger.camera.CameraXUtils;
-import app.nimarkogram.messenger.plugins.ui.PluginsInfoActivity;
 import app.nimarkogram.messenger.utils.VibrateUtils;
-import app.nimarkogram.messenger.wsbypass.preferences.WlPreferencesActivity;
-import app.nimarkogram.messenger.wsbypass.preferences.WsBypassPreferencesActivity;
+import app.nimarkogram.messenger.distribution.ClientRelays;
+
 import android.os.Build;
 import android.text.TextUtils;
 
@@ -27,11 +26,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-
 import java.io.File;
 import java.text.Normalizer;
+
 import app.nimarkogram.messenger.AppConfig;
-import app.nimarkogram.messenger.plugins.PluginsController;
+import app.nimarkogram.messenger.distribution.ClientPlugins;
 
 final class SettingsSearchIndex {
 
@@ -142,8 +141,8 @@ final class SettingsSearchIndex {
                     && transliteratedSearchText != null) {
                 return;
             }
-            normalizedSearchText = normalize(source);
-            transliteratedSearchText = normalize(
+            normalizedSearchText = normalizeForMatching(source);
+            transliteratedSearchText = normalizeForMatching(
                     LocaleController.getInstance().getTranslitString(normalizedSearchText));
             indexedSource = source;
         }
@@ -159,12 +158,12 @@ final class SettingsSearchIndex {
                 R.drawable.msg_settings_solar);
         page(entries, guid, SCREEN_APPEARANCE, R.string.NM_Cat_Appearance, R.string.NM_SettingsSummaryAppearance,
                 R.drawable.msg_theme_solar);
+        if (org.telegram.messenger.BuildConfig.NIMARKO_PLAY) addPrivacyPage(entries, guid);
         page(entries, guid, SCREEN_CHATS, R.string.NM_Cat_Chats, R.string.NM_SettingsSummaryChats,
                 R.drawable.msg_msgbubble3_solar);
         page(entries, guid, SCREEN_CAMERA, R.string.NM_Cat_Camera, R.string.NM_SettingsSummaryCamera,
                 R.drawable.camera_solar);
-        page(entries, guid, SCREEN_PRIVACY, R.string.NM_Cat_Privacy, R.string.NM_SettingsSummaryPrivacy,
-                R.drawable.msg_secret_solar);
+        if (!org.telegram.messenger.BuildConfig.NIMARKO_PLAY) addPrivacyPage(entries, guid);
         page(entries, guid, SCREEN_PLUGINS, R.string.Plugins, R.string.NM_SettingsSummaryPlugins,
                 R.drawable.msg_plugins);
         page(entries, guid, SCREEN_MEDIA, R.string.NM_DownloadMedia, R.string.NM_SettingsSummaryMedia,
@@ -243,12 +242,12 @@ final class SettingsSearchIndex {
                 16, R.string.NM_MediaGlow,
                 3, R.string.NM_SnowInHeader,
                 28, R.string.NM_SnowflakesInChat);
-            row(entries, guid, SCREEN_APPEARANCE, 31, R.string.NM_EnhancedGlassBlur,
-                    R.string.NM_EnhancedGlassBlur_Desc, R.drawable.msg_theme_solar,
-                    R.string.NM_Cat_Appearance, R.string.NM_SettingsSectionInterfaceEffects);
-            row(entries, guid, SCREEN_APPEARANCE, 32, R.string.NM_MotionBlur,
-                    R.string.NM_MotionBlur_Desc, R.drawable.msg_theme_solar,
-                    R.string.NM_Cat_Appearance, R.string.NM_SettingsSectionInterfaceEffects);
+        row(entries, guid, SCREEN_APPEARANCE, 31, R.string.NM_EnhancedGlassBlur,
+                R.string.NM_EnhancedGlassBlur_Desc, R.drawable.msg_theme_solar,
+                R.string.NM_Cat_Appearance, R.string.NM_SettingsSectionInterfaceEffects);
+        row(entries, guid, SCREEN_APPEARANCE, 32, R.string.NM_MotionBlur,
+                R.string.NM_MotionBlur_Desc, R.drawable.msg_theme_solar,
+                R.string.NM_Cat_Appearance, R.string.NM_SettingsSectionInterfaceEffects);
         row(entries, guid, SCREEN_APPEARANCE, 12, R.string.NM_ForumAvatarsLikeChats,
                 R.string.NM_ForumAvatarsLikeChats_Desc, R.drawable.msg_theme_solar,
                 R.string.NM_Cat_Appearance, R.string.NM_SettingsSectionAvatarsStickers);
@@ -340,24 +339,26 @@ final class SettingsSearchIndex {
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Category_Camera);
         row(entries, guid, SCREEN_CAMERA, 23, R.string.NM_CAM_ControlsSide, 0,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Category_Camera);
-        row(entries, guid, SCREEN_CAMERA, 19, R.string.RoundVideoSettings, 0,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 0, R.string.NM_CAM_RecorderSettings, 0,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 20, R.string.NM_CAM_SmoothModules, R.string.NM_CAM_SmoothModulesDesc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 20, R.string.NM_CAM_SmoothModules, R.string.NM_CAM_SmoothModulesDesc,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 22, R.string.NM_CAM_RoundZoomScale, R.string.NM_CAM_RoundZoomScaleDesc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 22, R.string.NM_CAM_RoundZoomScale, R.string.NM_CAM_RoundZoomScaleDesc,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 24, R.string.NM_CAM_RoundVideoTapFocus, R.string.NM_CAM_RoundVideoTapFocusDesc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 24, R.string.NM_CAM_RoundVideoTapFocus, R.string.NM_CAM_RoundVideoTapFocusDesc,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 4, R.string.NM_CAM_RoundCamera, R.string.NM_CAM_RoundCameraDesc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 4, R.string.NM_CAM_StartingCamera, 0,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 3, R.string.NM_CameraDualCamera, R.string.NM_CameraDualCamera_Desc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 3, R.string.NM_CameraDualCamera, R.string.NM_CameraDualCamera_Desc,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
-        row(entries, guid, SCREEN_CAMERA, 5, R.string.NM_CameraUW, R.string.NM_CameraUW_Desc,
+        row(entries, guid, SCREEN_ROUND_VIDEO, 5, R.string.NM_CameraUW, R.string.NM_CameraUW_Desc,
                 R.drawable.camera_solar, R.string.NM_Cat_Camera, R.string.NM_Header_Videomessages);
+        rows(entries, guid, SCREEN_ROUND_VIDEO, R.drawable.camera_solar,
+                R.string.NM_CAM_RecorderSettings, R.string.NM_CAM_VideoQuality,
+                17, R.string.NM_CAM_RoundVideoSize,
+                18, R.string.NM_CAM_RoundVideoBitrate);
         rows(entries, guid, SCREEN_CAMERA, R.drawable.camera_solar,
                 R.string.NM_Cat_Camera, R.string.NM_CAM_VideoQuality,
-                17, R.string.NM_CAM_RoundVideoSize,
-                18, R.string.NM_CAM_RoundVideoBitrate,
                 7, R.string.NM_CameraQuality,
                 8, R.string.NM_CAM_FpsRange,
                 6, R.string.NM_CameraStabilisation);
@@ -417,6 +418,12 @@ final class SettingsSearchIndex {
                 4, R.string.NM_BT_ForceOpenChats,
                 5, R.string.NM_BT_ShowSearchInTabs,
                 6, R.string.Reset);
+        row(entries, guid, SCREEN_BOTTOM_TABS, BottomTabsPreferencesActivity.ID_SHOW_SOURCE,
+                R.string.NM_BT_SourceNavigation, 0, R.drawable.tabs_reorder,
+                R.string.NM_Cat_Appearance, R.string.NM_MainTabs_Header);
+        row(entries, guid, SCREEN_BOTTOM_TABS, BottomTabsPreferencesActivity.ID_SHOW_FEED,
+                R.string.NM_Feed_Title, R.string.NM_BT_Feed_Desc, R.drawable.news_chats,
+                R.string.NM_Cat_Appearance, R.string.NM_MainTabs_Header);
         rows(entries, guid, SCREEN_RECENT, R.drawable.msg_reactions2,
                 R.string.NM_Cat_Chats, R.string.NM_Slider_RecentEmojisAndStickers,
                 1, R.string.Emoji,
@@ -424,13 +431,12 @@ final class SettingsSearchIndex {
 
         row(entries, guid, SCREEN_PLUGINS, 2, R.string.PluginsEngine, 0,
                 R.drawable.msg_plugins, R.string.Plugins, 0);
-
         rows(entries, guid, SCREEN_PLUGIN_SETTINGS, R.drawable.msg_plugins,
                 R.string.Plugins, R.string.PluginsEngine,
-                PluginsInfoActivity.PreferenceItem.COMPACT_VIEW.getId(), R.string.PluginsCompactView,
-                PluginsInfoActivity.PreferenceItem.SAFE_MODE.getId(), R.string.PluginsSafeMode,
-                PluginsInfoActivity.PreferenceItem.PLUGINS_DISABLE_ART_OPTS.getId(), R.string.PluginsDisableArt,
-                PluginsInfoActivity.PreferenceItem.DOCUMENTATION.getId(), R.string.PluginsDocumentation);
+                ClientPlugins.compactId(), R.string.PluginsCompactView,
+                ClientPlugins.safeModeId(), R.string.PluginsSafeMode,
+                ClientPlugins.artId(), R.string.PluginsDisableArt);
+
         rows(entries, guid, SCREEN_MESSAGES_PROFILES, R.drawable.msg_customize,
                 R.string.NM_ProfileReplyBackground, R.string.NM_MP_CustomizeMessage,
                 MessagesAndProfilesPreferencesActivity.SETTING_SHOW_SECONDS, R.string.NM_MP_ShowSeconds,
@@ -449,10 +455,15 @@ final class SettingsSearchIndex {
 
         rows(entries, guid, SCREEN_MEDIA, R.drawable.msg_download_solar,
                 R.string.NM_DownloadMedia, 0,
-                100, R.string.NM_NM_AutoDownload,
+                100, R.string.NM_NM_AutoDownload);
+        rows(entries, guid, SCREEN_MEDIA, R.drawable.msg_download_solar,
+                R.string.NM_DownloadMedia, R.string.NM_NM_YtFormat,
                 101, R.string.NM_NM_YtAsk,
                 102, R.string.NM_NM_FormatVideo,
                 103, R.string.NM_NM_FormatAudio);
+        row(entries, guid, SCREEN_MEDIA, 104, R.string.NM_MediaSendChoiceSetting,
+                R.string.NM_MediaSendChoiceDescription, R.drawable.msg_download_solar,
+                R.string.NM_DownloadMedia, R.string.NM_SettingsSectionDownloads);
         row(entries, guid, SCREEN_TEXT_ANIMATION, 200, R.string.NM_TA_Master, R.string.NM_TA_Master_Desc,
                 R.drawable.msg_edit_solar, R.string.NM_TA_Title, R.string.NM_TA_HeaderMain);
         rows(entries, guid, SCREEN_TEXT_ANIMATION, R.drawable.msg_edit_solar,
@@ -583,12 +594,12 @@ final class SettingsSearchIndex {
 
     static List<Entry> search(String query, int account) {
         ArrayList<Entry> result = new ArrayList<>();
-        String normalizedQuery = normalize(query);
+        String normalizedQuery = normalizeForMatching(query);
         String[] queryTokens = TextUtils.isEmpty(normalizedQuery)
                 ? new String[0] : normalizedQuery.split("\\s+");
         String[] transliteratedTokens = new String[queryTokens.length];
         for (int i = 0; i < queryTokens.length; i++) {
-            transliteratedTokens[i] = normalize(LocaleController.getInstance().getTranslitString(queryTokens[i]));
+            transliteratedTokens[i] = normalizeForMatching(LocaleController.getInstance().getTranslitString(queryTokens[i]));
         }
         for (Entry entry : ENTRIES) {
             if (!isAvailable(entry, account)) {
@@ -601,15 +612,21 @@ final class SettingsSearchIndex {
         return result;
     }
 
+    private static void addPrivacyPage(ArrayList<Entry> entries, int[] guid) {
+        page(entries, guid, SCREEN_PRIVACY, R.string.NM_Cat_Privacy, R.string.NM_SettingsSummaryPrivacy, R.drawable.msg_secret_solar);
+    }
+
     static boolean isAvailable(Entry entry) {
         return isAvailable(entry, UserConfig.selectedAccount);
     }
 
     static boolean isAvailable(Entry entry, int account) {
         if (entry == null) return false;
+        if (org.telegram.messenger.BuildConfig.NIMARKO_PLAY &&
+                (entry.screen == SCREEN_BYPASS || entry.screen == SCREEN_WHITELIST || entry.screen == ACTION_UPDATES)) return false;
         int id = entry.itemId;
         if (entry.screen == SCREEN_PLUGINS || entry.screen == SCREEN_PLUGIN_SETTINGS) {
-            return PluginsController.isPluginEngineSupported();
+            return ClientPlugins.supported();
         }
         if (id == 0) return true;
         switch (entry.screen) {
@@ -626,18 +643,18 @@ final class SettingsSearchIndex {
             case SCREEN_CHATS:
                 if (id == 37 || id == 71) return VibrateUtils.hasVibrator();
                 break;
+            case SCREEN_ROUND_VIDEO:
+                if (id == 4) return true;
+                if (InstantCameraViewBase.isUsingCamera2Implementation()) return false;
+                if (id == 3) return CameraXUtils.isCurrentCameraCameraX() || AppConfig.cameraType == AppConfig.CAMERA_2;
+                if (id == 17 || id == 18) return true;
+                return CameraXUtils.isCurrentCameraCameraX();
             case SCREEN_CAMERA:
                 boolean cameraX = CameraXUtils.isCurrentCameraCameraX();
                 boolean advanced = cameraX || AppConfig.cameraType == AppConfig.CAMERA_2;
-                boolean upstreamRoundCamera2 = InstantCameraViewBase.isUsingCamera2Implementation();
                 if (id == 1) return BuildVars.DEBUG_VERSION;
                 if (id == 2) return CameraXUtils.isCameraXSupported();
-                if (id == 3) return advanced && !upstreamRoundCamera2;
-                if (id == 4 || id == 17 || id == 18) return !upstreamRoundCamera2;
-                if (id == 5 || id == 20 || id == 24) return cameraX;
                 if (id == 6 || id == 7 || id == 8 || id >= 11 && id <= 16) return advanced;
-                if (id == 19) return upstreamRoundCamera2;
-                if (id == 22) return cameraX && !upstreamRoundCamera2;
                 if (id == 23) return !AppConfig.centerCameraControlButtons;
                 break;
             case SCREEN_PRIVACY:
@@ -648,8 +665,12 @@ final class SettingsSearchIndex {
                 if (id != 1) return AppConfig.showMainTabs;
                 break;
             case SCREEN_MEDIA:
-                if (id == 101) return AppConfig.nimarkoMediaAuto;
-                if (id == 102 || id == 103) return AppConfig.nimarkoMediaAuto && !AppConfig.nimarkoMediaYtAsk;
+                if (org.telegram.messenger.BuildConfig.NIMARKO_PLAY && id >= 101 && id <= 103) return false;
+                if (id == 104) return AppConfig.nimarkoMediaAuto;
+                if (id == 101) return AppConfig.nimarkoMediaAuto && !AppConfig.mediaSendChoice;
+                if (id == 102 || id == 103) {
+                    return AppConfig.nimarkoMediaAuto && !AppConfig.mediaSendChoice && !AppConfig.nimarkoMediaYtAsk;
+                }
                 break;
             case SCREEN_TEXT_ANIMATION:
                 if (id != 200) return AppConfig.nimarkoTextAnim;
@@ -727,6 +748,7 @@ final class SettingsSearchIndex {
     }
 
     private static int screenFor(Object owner) {
+        if (owner instanceof org.telegram.ui.RoundVideoSettingsActivity) return SCREEN_ROUND_VIDEO;
         if (owner instanceof GeneralPreferencesActivity) return SCREEN_GENERAL;
         if (owner instanceof AppearancePreferencesActivity) return SCREEN_APPEARANCE;
         if (owner instanceof ChatsPreferencesActivity || owner instanceof MessagesPreferencesActivity) return SCREEN_CHATS;
@@ -740,10 +762,10 @@ final class SettingsSearchIndex {
         if (owner instanceof BannerPreferencesActivity) return SCREEN_BANNERS;
         if (owner instanceof DebugPreferencesActivity) return SCREEN_ADVANCED;
         if (owner instanceof RecentEmojisStickersPreferencesActivity) return SCREEN_RECENT;
-        if (owner instanceof WsBypassPreferencesActivity) return SCREEN_BYPASS;
+        if (ClientRelays.isSettings(owner, false)) return SCREEN_BYPASS;
         if (owner instanceof InfoCardsPreferencesActivity) return SCREEN_INFO_CARDS;
-        if (owner instanceof WlPreferencesActivity) return SCREEN_WHITELIST;
-        if (owner instanceof PluginsInfoActivity) return SCREEN_PLUGIN_SETTINGS;
+        if (ClientRelays.isSettings(owner, true)) return SCREEN_WHITELIST;
+        if (ClientPlugins.infoScreen(owner)) return SCREEN_PLUGIN_SETTINGS;
         return 0;
     }
 
@@ -945,6 +967,24 @@ final class SettingsSearchIndex {
             }
         }
         return result.toString();
+    }
+
+    static String normalizeForMatching(String value) {
+        String source = normalize(value);
+        StringBuilder folded = null;
+        for (int i = 0; i < source.length(); i++) {
+            char c = source.charAt(i);
+            boolean omit = (c >= '\u064B' && c <= '\u0652') || c == '\u0670'
+                    || (c == '\u0307' && i > 0 && source.charAt(i - 1) == 'i');
+            char mapped = c == '\u2018' || c == '\u2019' || c == '\u02BB' || c == '\u02BC' ? '\'' : c;
+            if (folded == null && (omit || mapped != c)) {
+                folded = new StringBuilder(source.length()).append(source, 0, i);
+            }
+            if (folded != null && !omit) {
+                folded.append(mapped);
+            }
+        }
+        return folded == null ? source : folded.toString().trim();
     }
 
     private SettingsSearchIndex() {

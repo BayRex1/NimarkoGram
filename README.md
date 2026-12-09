@@ -16,7 +16,7 @@
   <img alt="MofGram 13.2.1" src="https://img.shields.io/badge/MofGram-13.2.1-ff4fa3">
   <a href="LICENSE"><img alt="GPL-2.0 license" src="https://img.shields.io/badge/license-GPL--2.0-6f42c1"></a>
   <img alt="Android 7.0 or newer" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white">
-  <img alt="Telegram 13.2.1" src="https://img.shields.io/badge/Telegram-13.2.1-26A5E4?logo=telegram&logoColor=white">
+  <img alt="Telegram 13.4.4" src="https://img.shields.io/badge/Telegram-13.4.4-26A5E4?logo=telegram&logoColor=white">
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@ MofGram extends [Telegram for Android](https://github.com/DrKLO/Telegram) while 
 | --- | --- |
 | JDK | 17 |
 | Android SDK / Build Tools | 36 / 36.0.0 |
-| Android NDK | 26.3.11579264 |
+| Android NDK | 27.2.12479018 |
 | CMake | 3.22.1 |
 | Python | 3.11 for the Chaquopy build environment |
 
@@ -112,7 +112,6 @@ Bug reports and focused pull requests are welcome in English, Russian or Chinese
 ## Credits
 
 - [Telegram for Android](https://github.com/DrKLO/Telegram), the upstream client.
-- [Cherrygram](https://github.com/arsLan4k1390/Cherrygram), for selected open-source interface components retained with source attribution.
 - [Pine](https://github.com/canyie/pine), used by the hook runtime.
 - The maintainers of the open-source libraries whose licenses and notices are retained in this repository.
 

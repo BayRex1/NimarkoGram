@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Modifications Copyright (C) 2026 Ettacent -->
 <resources>
     <string name="UseProxyWeb">Proxy WEB</string>
     <string name="UseProxyWebInfo">Il proxy WEB utilizza una pagina HTTPS in una WebView separata. Inserisci un nome host senza schema del protocollo né percorso e un segreto MTProxy di 16 byte. Questa implementazione sperimentale è destinata ai test con l’app in primo piano e richiede una versione aggiornata di Android System WebView.</string>
@@ -1550,11 +1551,11 @@
     <string name="PluginsDisableArtInfo">Salta la compilazione AOT di Python all\'avvio. Avvio più rapido, ma i plugin sono leggermente più lenti.</string>
     <string name="PluginsSafeMode">Modalità sicura</string>
     <string name="PluginsSafeModeInfo">Il motore plugin è in modalità sicura dopo un crash.</string>
-    <string name="PluginsSafeModeInfo2">Tutti i plugin sono disattivati. Attivali uno alla volta per individuare quello problematico.</string>
+    <string name="PluginsSafeModeInfo2">La modalità sicura impedisce l’esecuzione dei plugin. I rapporti salvati restano disponibili.</string>
     <string name="PluginsDocumentation">Documentazione</string>
     <string name="PluginsTrusted">Plugin affidabili</string>
     <string name="ForkedByNimarko">Fork di Nimarko</string>
-    <string name="PluginsPoweredBy">Realizzato con &lt;a href="https://github.com/exteraSquad/exteraGram"&gt;exteraGram&lt;/a&gt;.</string>
+    <string name="PluginsPoweredBy"><![CDATA[<a href="https://docs.nimarko.org/en/">Documentazione · NimarkoGram</a>]]></string>
     <string name="PluginsNotFound">Nessun plugin installato.</string>
     <string name="PluginNoDescription">Nessuna descrizione</string>
     <string name="PluginNoAuthor">Autore sconosciuto</string>
@@ -1566,7 +1567,7 @@
     <string name="PluginIncompatibleInfo">Questo plugin richiede una versione più recente dell\'app.</string>
     <string name="RestartRequired">Riavvio necessario</string>
     <string name="LinkCopied">Link copiato negli appunti</string>
-    <string name="PluginInstalled">Plugin installato</string>
-    <string name="PluginUpdated">Plugin aggiornato</string>
+    <string name="PluginInstalled">Il plugin %s è stato installato.</string>
+    <string name="PluginUpdated">Il plugin %s è stato aggiornato.</string>
     <string name="PluginInstallError">Impossibile installare il plugin</string>
 <string name="Preferences">Preferenze ExteraGram</string><string name="Links">Link</string><string name="EnablePluginsEngine">Abilita i plug-in</string><string name="PluginNotEnabled">Abilita i **Plug-in** per installare **%1$s**.</string><string name="PluginInstalledButFailedToEnable">**%1$s** installato, ma non attivato a causa di un errore.</string><string name="PluginEnableError">Non è stato possibile attivare **%1$s**.</string><string name="PluginDisableError">Impossibile disattivare **%1$s**.</string><string name="EnterValue">Inserisci un valore</string><string name="PluginDelete">Disinstalla il plug-in</string><string name="PluginDeleteInfo">Vuoi davvero disinstallare **%1$s**?</string><string name="ResetPluginSettings">Impostazioni di **%1$s** ripristinate.</string><string name="ResetPluginSettingsInfo">Vuoi davvero ripristinare le impostazioni predefinite di **%1$s**?</string><string name="PluginEngineNotEnabled">Abilita i plug-in per accedere alla configurazione di **%1$s**.</string><string name="PluginNotFound">**%1$s** non trovato.</string><string name="PluginHasNoSettings">**%1$s** non ha impostazioni.</string><string name="PluginIsNotRespondingAlert">Il plugin "%s" non risponde</string><string name="PluginsDevMode">Modalità sviluppatore</string><string name="PluginsDevServerLaunched">Server di sviluppo avviato.</string><string name="PluginsDevServerStopped">Server di sviluppo fermato.</string><string name="PluginsDisableAll">Disattiva tutti</string><string name="PluginsDisableAllConfirm">Disattivare tutti i plugin attivi?</string><string name="PluginsDisabledN">%1$d plugin disattivati.</string><string name="PluginsPySdkAutoUpdate">Aggiornamento automatico SDK</string><string name="PluginsPySdkCheckUpdates">Cerca aggiornamenti SDK</string><string name="PluginsPySdkEnableBetaVersion">Usa SDK beta</string><string name="PluginsPySdkHeader">SDK Python</string><string name="PluginsPySdkOffline">Aggiornamenti online disabilitati in MofGram.</string><string name="PluginsRestartEngine">Riavvia motore</string><string name="PluginsRestartingEngine">Riavvio motore plugin…</string><string name="PluginsRowSubtitle">Script Python che estendono l\'app</string><string name="PluginsSafeModeOff">Modalità sicura disattivata.</string><string name="PluginsSafeModeOn">Modalità sicura attivata. I plugin non verranno caricati automaticamente.</string></resources>

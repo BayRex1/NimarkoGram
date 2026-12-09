@@ -17,6 +17,7 @@ import app.nimarkogram.messenger.ayugram.sync.AyuSyncController;
 import app.nimarkogram.messenger.utils.AppMotionBlur;
 import app.nimarkogram.messenger.utils.UiAnimationClock;
 import app.nimarkogram.messenger.utils.UiAnimationLifecycle;
+
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.Application;
@@ -59,6 +60,7 @@ import org.telegram.ui.LauncherIconController;
 
 import java.io.File;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ApplicationLoader extends Application {
 
@@ -72,8 +74,10 @@ public class ApplicationLoader extends Application {
     private static ConnectivityManager connectivityManager;
     private static volatile boolean applicationInited = false;
     private static volatile  ConnectivityManager.NetworkCallback networkCallback;
+    private static final AtomicBoolean networkCallbackRegistering = new AtomicBoolean();
+    private static volatile long nextNetworkCallbackAttempt;
     private static long lastNetworkCheckTypeTime;
-    private static int lastKnownNetworkType = -1;
+    private static volatile int lastKnownNetworkType = -1;
 
     public static long startTime;
 
@@ -88,13 +92,14 @@ public class ApplicationLoader extends Application {
     private static PushListenerController.IPushListenerServiceProvider pushProvider;
     private static IMapsProvider mapsProvider;
     private static ILocationServiceProvider locationServiceProvider;
-
     private boolean documentRendererProcess;
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
-        documentRendererProcess = app.nimarkogram.messenger.documents.DocumentProcess.isIsolated(base);
+        documentRendererProcess = isRendererProcess(base);
         if (documentRendererProcess) return;
+        warmStartupPreferences(base);
         try {
             ru.noties.jlatexmath.JLatexMathAndroid.init(base);
         } catch (Throwable ignored) {
@@ -103,6 +108,27 @@ public class ApplicationLoader extends Application {
         try {
             app.nimarkogram.messenger.CrashHandler.install(base);
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static boolean isRendererProcess(Context base) {
+        if (app.nimarkogram.messenger.documents.DocumentProcess.isIsolated(base)) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            String name = Application.getProcessName();
+            if (name != null && !name.isEmpty()) return name.contains(":widgets");
+        }
+        return org.telegram.utils.twidget.WidgetEngineService.isEngineProcess();
+    }
+
+    private static void warmStartupPreferences(Context storage) {
+        try {
+            new Thread(() -> {
+                try {
+                    storage.getSharedPreferences("userconfing", Context.MODE_PRIVATE);
+                } catch (RuntimeException ignored) {
+                }
+            }, "ng-startup-prefs").start();
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -270,6 +296,7 @@ public class ApplicationLoader extends Application {
         }
 
         LiteMode.registerBatteryReceiver();
+
         try {
             PowerManager pm = (PowerManager) ApplicationLoader.applicationContext.getSystemService(Context.POWER_SERVICE);
             isScreenOn = pm.isScreenOn();
@@ -297,23 +324,7 @@ public class ApplicationLoader extends Application {
             Utilities.globalQueue.postRunnable(org.telegram.ui.CastSync::preload);
         } catch (Throwable ignored) {}
 
-        try { app.nimarkogram.messenger.wsbypass.VpnDetector.start(); } catch (Throwable ignored) {}
-        try { app.nimarkogram.messenger.wsbypass.WsBypassController.getInstance().ensureStartedSync(); } catch (Throwable ignored) {}
-
-        try {
-            if (app.nimarkogram.messenger.wsbypass.WsBypassConfig.enabled
-                    && app.nimarkogram.messenger.wsbypass.voip.VoipBypassConfig.isVoipBypassEnabled()) {
-                AndroidUtilities.runOnUIThread(() ->
-                        app.nimarkogram.messenger.wsbypass.voip.VoipRelayAuth.prefetchAsync(UserConfig.selectedAccount), 4000);
-            }
-        } catch (Throwable ignored) {}
-
-        try {
-            if (app.nimarkogram.messenger.wsbypass.WsBypassConfig.enabled) {
-                AndroidUtilities.runOnUIThread(() ->
-                        app.nimarkogram.messenger.wsbypass.WsRelayAuth.prefetchAsync(UserConfig.selectedAccount), 4500);
-            }
-        } catch (Throwable ignored) {}
+        app.nimarkogram.messenger.distribution.ClientRelays.start();
         for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
             UserConfig.getInstance(a).loadConfig();
             MessagesController.getInstance(a);
@@ -326,14 +337,12 @@ public class ApplicationLoader extends Application {
             if (user != null) {
                 MessagesController.getInstance(a).putUser(user, true);
                 SendMessagesHelper.getInstance(a).checkUnsentMessages();
+                FeedReports.resume(a);
             }
         }
 
         try {
-            if (app.nimarkogram.messenger.wsbypass.WsBypassController.getInstance().blockedByVpn()) {
-                app.nimarkogram.messenger.wsbypass.ProxyApplier.suspendForVpn(
-                        app.nimarkogram.messenger.wsbypass.WsBypassCore.LOCAL_PROXY_HOST);
-            }
+            app.nimarkogram.messenger.distribution.ClientRelays.suspendForVpn();
         } catch (Throwable ignored) {}
 
         ApplicationLoader app = (ApplicationLoader) ApplicationLoader.applicationContext;
@@ -355,6 +364,10 @@ public class ApplicationLoader extends Application {
         } catch (Throwable t) {
             FileLog.e("AyuGram sync startup failed", t);
         }
+        AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(() -> {
+            org.telegram.utils.twidget.WidgetSandboxSession.prewarmEngine(applicationContext);
+            org.telegram.ui.Dictation.DictationLid.ensureOnStartup(applicationContext);
+        }), 3000);
     }
 
     public ApplicationLoader() {
@@ -362,7 +375,6 @@ public class ApplicationLoader extends Application {
     }
 
     private volatile app.nimarkogram.messenger.icons.IconResources nmAppResources;
-    private volatile android.content.res.AssetManager nmAppAssets;
     private static final ThreadLocal<Boolean> nmWrappingResources = new ThreadLocal<>();
     private final Object nmAppResourcesLock = new Object();
     private volatile boolean nmAppResourcesReady;
@@ -379,20 +391,30 @@ public class ApplicationLoader extends Application {
                 return base;
             }
 
-            if (nmAppAssets != base.getAssets()) {
+            app.nimarkogram.messenger.icons.IconResources resources = nmAppResources;
+            if (resources == null || resources.getAssets() != base.getAssets()) {
+                final app.nimarkogram.messenger.icons.IconResources candidate;
+                nmWrappingResources.set(Boolean.TRUE);
+                try {
+                    candidate = new app.nimarkogram.messenger.icons.IconResources(base, false);
+                } finally {
+                    nmWrappingResources.remove();
+                }
+                boolean installed = false;
                 synchronized (nmAppResourcesLock) {
-                    if (nmAppAssets != base.getAssets()) {
-                        nmWrappingResources.set(Boolean.TRUE);
-                        try {
-                            nmAppResources = new app.nimarkogram.messenger.icons.IconResources(base);
-                        } finally {
-                            nmWrappingResources.set(Boolean.FALSE);
-                        }
-                        nmAppAssets = base.getAssets();
+                    resources = nmAppResources;
+                    if (resources == null || resources.getAssets() != base.getAssets()) {
+                        resources = candidate;
+                        resources.publishAsInstalled();
+                        nmAppResources = resources;
+                        installed = true;
                     }
                 }
+                if (installed) {
+                    resources.prepareAsync();
+                }
             }
-            return nmAppResources != null ? nmAppResources : base;
+            return resources != null ? resources : base;
         } catch (Throwable t) {
             return base;
         }
@@ -419,324 +441,13 @@ public class ApplicationLoader extends Application {
         return applicationContext != null ? applicationContext.getResources() : null;
     }
 
-    private static final String NG_PINE_RUNTIME_PREFS = "nimarko_pine_runtime";
-    private static final String NG_PINE_INIT_SIGNATURE = "init_signature";
-    private static final String NG_PINE_INIT_STARTED_AT = "init_started_at";
-    private static final String NG_PINE_INIT_PID = "init_pid";
-    private static final String NG_PINE_BLOCKED_SIGNATURE = "blocked_signature";
-    private static boolean ngPineRecoveryPending;
-    private static final long NG_PINE_HOOK_WAIT_BUDGET_MS = 30_000L;
-    private static volatile boolean ngPineRuntimeGuardInstalled = false;
-    private static volatile boolean ngPineRecoveryChecked = false;
-    private static volatile boolean ngPineBlockedByRecovery = false;
-    private static volatile boolean ngPineInitAttempted = false;
-    private static volatile boolean ngPineInited = false;
-    private static volatile long ngPineHookWaitDeadline;
-    private static volatile String ngPineUnavailableReason;
-    public static final java.util.concurrent.CountDownLatch ngPineReady = new java.util.concurrent.CountDownLatch(1);
-
-    private static boolean isPineRecoveryMainProcess(Context context) {
-        if (context == null) return false;
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                return context.getPackageName().equals(Application.getProcessName());
-            }
-            android.app.ActivityManager manager = (android.app.ActivityManager)
-                    context.getSystemService(Context.ACTIVITY_SERVICE);
-            if (manager == null) return false;
-            java.util.List<android.app.ActivityManager.RunningAppProcessInfo> processes =
-                    manager.getRunningAppProcesses();
-            if (processes != null) {
-                int pid = android.os.Process.myPid();
-                for (android.app.ActivityManager.RunningAppProcessInfo process : processes) {
-                    if (process != null && process.pid == pid) {
-                        return context.getPackageName().equals(process.processName);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-
-        return false;
-    }
-
-    private static SharedPreferences pineRuntimePreferences() {
-        Context context = applicationContext;
-        if (!isPineRecoveryMainProcess(context)) return null;
-        try {
-            return context.getSharedPreferences(NG_PINE_RUNTIME_PREFS, Context.MODE_PRIVATE);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static String pineArtModuleIdentity(Context context) {
-        if (context == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return "platform";
-        }
-
-        String[] packageNames = {
-                "com.google.android.art",
-                "com.android.art",
-                "com.android.runtime"
-        };
-        for (String packageName : packageNames) {
-            try {
-                PackageInfo info = context.getPackageManager().getPackageInfo(
-                        packageName, android.content.pm.PackageManager.MATCH_APEX);
-                if (info != null) {
-                    long versionCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-                            ? info.getLongVersionCode() : info.versionCode;
-                    return packageName + ":" + versionCode + ":"
-                            + (info.versionName == null ? "" : info.versionName);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return "unknown";
-    }
-
-    private static String pineRuntimeSignature() {
-        Context context = applicationContext;
-        long lastUpdateTime = 0L;
-        if (context != null) {
-            try {
-                PackageInfo info = context.getPackageManager()
-                        .getPackageInfo(context.getPackageName(), 0);
-                if (info != null) lastUpdateTime = info.lastUpdateTime;
-            } catch (Throwable ignored) {
-            }
-        }
-        String fingerprint;
-        try {
-            fingerprint = Build.FINGERPRINT;
-        } catch (Throwable ignored) {
-            fingerprint = Build.VERSION.INCREMENTAL;
-        }
-
-        return Build.VERSION.SDK_INT + ":" + fingerprint + ":"
-                + pineArtModuleIdentity(context) + ":" + lastUpdateTime;
-    }
-
-    private static synchronized void preparePineRecoveryGuard() {
-        if (ngPineRecoveryChecked) return;
-        SharedPreferences preferences = pineRuntimePreferences();
-        if (preferences == null) {
-
-            return;
-        }
-        String signature = pineRuntimeSignature();
-        String blockedSignature = preferences.getString(NG_PINE_BLOCKED_SIGNATURE, null);
-        SharedPreferences.Editor editor = preferences.edit()
-                .remove(NG_PINE_INIT_SIGNATURE)
-                .remove(NG_PINE_INIT_STARTED_AT)
-                .remove(NG_PINE_INIT_PID);
-        if (signature.equals(blockedSignature)) {
-            ngPineBlockedByRecovery = true;
-            ngPineUnavailableReason =
-                    "disabled after a native Pine initialization crash in this build";
-        } else {
-            String initSignature = preferences.getString(NG_PINE_INIT_SIGNATURE, null);
-            long initStartedAt = preferences.getLong(NG_PINE_INIT_STARTED_AT, 0L);
-            int initPid = preferences.getInt(NG_PINE_INIT_PID, 0);
-            app.nimarkogram.messenger.plugins.utils.NativeCrashHandler.LoadCrashEvidence evidence =
-                    app.nimarkogram.messenger.plugins.utils.NativeCrashHandler.LoadCrashEvidence.NO_MATCH;
-            if (signature.equals(initSignature) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                evidence = app.nimarkogram.messenger.plugins.utils.NativeCrashHandler
-                        .loadCrashEvidence(initStartedAt, initPid);
-            }
-            if (evidence == app.nimarkogram.messenger.plugins.utils.NativeCrashHandler.LoadCrashEvidence.UNKNOWN) {
-                ngPineRecoveryPending = true;
-                return;
-            }
-            boolean confirmedNativeInitCrash = evidence
-                    == app.nimarkogram.messenger.plugins.utils.NativeCrashHandler.LoadCrashEvidence.MATCH;
-            if (confirmedNativeInitCrash) {
-                ngPineBlockedByRecovery = true;
-                ngPineUnavailableReason =
-                        "disabled after a native Pine initialization crash in this build";
-                editor.putString(NG_PINE_BLOCKED_SIGNATURE, signature);
-                FileLog.e("nimarko: Pine recovery guard blocked a confirmed native init crash loop");
-            } else {
-
-                editor.remove(NG_PINE_BLOCKED_SIGNATURE);
-            }
-        }
-        if (!editor.commit()) {
-            ngPineRecoveryPending = true;
-            return;
-        }
-        ngPineRecoveryPending = false;
-        ngPineRecoveryChecked = true;
-    }
-
-    private static boolean markPineInitializationStarted() {
-        SharedPreferences preferences = pineRuntimePreferences();
-        if (preferences == null) return false;
-        try {
-            return preferences.edit()
-                    .putString(NG_PINE_INIT_SIGNATURE, pineRuntimeSignature())
-                    .putLong(NG_PINE_INIT_STARTED_AT, System.currentTimeMillis())
-                    .putInt(NG_PINE_INIT_PID, android.os.Process.myPid())
-                    .commit();
-        } catch (RuntimeException failure) {
-            FileLog.e(failure);
-            return false;
-        }
-    }
-
-    private static void clearPineInitializationMarker(boolean initialized) {
-        SharedPreferences preferences = pineRuntimePreferences();
-        if (preferences == null) return;
-        if (preferences.getInt(NG_PINE_INIT_PID, 0) != android.os.Process.myPid()) return;
-        SharedPreferences.Editor editor = preferences.edit()
-                .remove(NG_PINE_INIT_SIGNATURE)
-                .remove(NG_PINE_INIT_STARTED_AT)
-                .remove(NG_PINE_INIT_PID);
-        if (initialized) editor.remove(NG_PINE_BLOCKED_SIGNATURE);
-        editor.commit();
-    }
-
-    private static synchronized void installPineRuntimeGuardIfNeeded() {
-        installPineRuntimeGuardIfNeeded(false);
-    }
-
-    private static synchronized void installPineRuntimeGuardIfNeeded(boolean finalAttempt) {
-        preparePineRecoveryGuard();
-        if (ngPineRecoveryPending && finalAttempt) preparePineRecoveryGuard();
-        boolean unavailableHistory = ngPineRecoveryPending && finalAttempt;
-        if ((!ngPineBlockedByRecovery && !unavailableHistory)
-                || ngPineRuntimeGuardInstalled) {
-            return;
-        }
-        final String reason = ngPineBlockedByRecovery
-                ? "Pine recovery guard is active for this build"
-                : "Pine initialization deferred: previous exit could not be verified";
-        try {
-            top.canyie.pine.PineConfig.sdkLevel = Build.VERSION.SDK_INT;
-            top.canyie.pine.PineConfig.disableHooks = true;
-            top.canyie.pine.PineConfig.libLoader = () -> {
-                throw new UnsupportedOperationException(reason);
-            };
-        } catch (Throwable t) {
-            FileLog.e("nimarko: unable to install Pine recovery guard", t);
-        } finally {
-            ngPineRuntimeGuardInstalled = true;
-            ngPineInitAttempted = true;
-            ngPineInited = false;
-            ngPineUnavailableReason = reason;
-            ngPineReady.countDown();
-        }
-    }
-
-    public static synchronized void ensurePineInited() {
-        installPineRuntimeGuardIfNeeded(true);
-        if (ngPineInited || ngPineInitAttempted) return;
-        ngPineInitAttempted = true;
-        ngPineHookWaitDeadline =
-                SystemClock.elapsedRealtime() + NG_PINE_HOOK_WAIT_BUDGET_MS;
-        boolean pineReady = false;
-        if (!markPineInitializationStarted()) {
-            ngPineUnavailableReason = "Pine initialization deferred: recovery marker could not be saved";
-            top.canyie.pine.PineConfig.disableHooks = true;
-            top.canyie.pine.PineConfig.libLoader = () -> {
-                throw new IllegalStateException("Pine recovery marker could not be saved");
-            };
-            ngPineReady.countDown();
-            return;
-        }
-        app.nimarkogram.messenger.CrashContext.initialization(true, false);
-        try {
-
-            boolean hiddenApiBypassReady = false;
-            initializationPhase(PineInitPhase.HIDDEN_API_BEGIN);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                try {
-                    hiddenApiBypassReady =
-                            org.lsposed.hiddenapibypass.HiddenApiBypass
-                                    .addHiddenApiExemptions("L");
-                } catch (Throwable bypassError) {
-                    FileLog.w("nimarko: HiddenApiBypass preflight failed: " + bypassError);
-                }
-                if (!hiddenApiBypassReady) {
-                    FileLog.w("nimarko: hidden APIs remain enforced on this runtime");
-                }
-            }
-
-            initializationPhase(PineInitPhase.HIDDEN_API_END);
-            initializationPhase(PineInitPhase.CONFIG_BEGIN);
-            top.canyie.pine.PineConfig.sdkLevel = android.os.Build.VERSION.SDK_INT;
-            top.canyie.pine.PineConfig.debug = false;
-            try {
-                top.canyie.pine.PineConfig.debuggable = applicationContext != null
-                        && (applicationContext.getApplicationInfo().flags
-                            & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-            } catch (Throwable ignore) { top.canyie.pine.PineConfig.debuggable = false; }
-            top.canyie.pine.PineConfig.disableHooks = false;
-
-            top.canyie.pine.PineConfig.disableHiddenApiPolicy = false;
-            top.canyie.pine.PineConfig.disableHiddenApiPolicyForPlatformDomain = false;
-            app.nimarkogram.messenger.plugins.bridge.ManagedHookBridge.install(applicationContext);
-            initializationPhase(PineInitPhase.CONFIG_END);
-            initializationPhase(PineInitPhase.ENGINE_BEGIN);
-            top.canyie.pine.Pine.ensureInitialized();
-            initializationPhase(PineInitPhase.ENGINE_END);
-            if (!top.canyie.pine.Pine.isInitialized()) {
-                ngPineUnavailableReason = "Pine native initialization did not complete";
-                FileLog.w("nimarko: Pine native initialisation did not complete");
-                return;
-            }
-
-            initializationPhase(PineInitPhase.HOOK_MODE_BEGIN);
-            try {
-                top.canyie.pine.Pine.setHookMode(top.canyie.pine.Pine.HookMode.REPLACEMENT);
-            } catch (Throwable hm) {
-                throw new IllegalStateException(
-                        "Pine replacement hook mode is unavailable", hm);
-            }
-            if (top.canyie.pine.Pine.getHookMode()
-                    != top.canyie.pine.Pine.HookMode.REPLACEMENT) {
-                throw new IllegalStateException(
-                        "Pine did not enter replacement hook mode");
-            }
-
-            initializationPhase(PineInitPhase.HOOK_MODE_END);
-            if (BuildConfig.DEBUG) {
-            if (!verifyPineRuntimeHook()) {
-                throw new IllegalStateException("Pine runtime hook smoke test failed");
-                }
-            } else {
-                initializationPhase(PineInitPhase.BACKEND_READY_HOOKS_UNVERIFIED);
-                FileLog.w("nimarko: Pine startup diagnostic probe skipped; "
-                        + "backend initialized, runtime hook compatibility unverified");
-            }
-            pineReady = top.canyie.pine.Pine.isInitialized();
-            ngPineUnavailableReason = pineReady
-                    ? null : "Pine reported an uninitialized backend";
-            org.telegram.messenger.FileLog.d("nimarko: Pine initialised (lazy), sdkLevel="
-                    + top.canyie.pine.PineConfig.sdkLevel
-                    + ", initialised=" + pineReady
-                    + ", hookMode=" + top.canyie.pine.Pine.getHookMode());
-        } catch (Throwable t) {
-            app.nimarkogram.messenger.CrashContext.failure(
-                    "pine", null, "ApplicationLoader.ensurePineInited", t);
-            ngPineUnavailableReason = t.getClass().getSimpleName()
-                    + (t.getMessage() == null ? "" : ": " + t.getMessage());
-            org.telegram.messenger.FileLog.e("nimarko: Pine init failed", t);
-        } finally {
-
-            ngPineInited = pineReady;
-            app.nimarkogram.messenger.CrashContext.initialization(false, pineReady);
-            if (!pineReady) {
-                try {
-                    top.canyie.pine.PineConfig.disableHooks = true;
-                } catch (Throwable ignored) {
-                }
-            }
-            clearPineInitializationMarker(pineReady);
-            ngPineReady.countDown();
-        }
-    }
+    public static final java.util.concurrent.CountDownLatch ngPineReady = PluginRuntimeBootstrap.ngPineReady;
+    public static void ensurePineInited() { PluginRuntimeBootstrap.ensurePineInited(); }
+    public static boolean isPineAvailable() { return PluginRuntimeBootstrap.isPineAvailable(); }
+    public static boolean wasPineInitializationAttempted() { return PluginRuntimeBootstrap.wasPineInitializationAttempted(); }
+    public static String getPineUnavailableReason() { return PluginRuntimeBootstrap.getPineUnavailableReason(); }
+    public static boolean awaitPineInitializationForHooks() { return PluginRuntimeBootstrap.awaitPineInitializationForHooks(); }
+    public static void ngAwaitPine() { ensurePineInited(); }
 
     @androidx.annotation.Keep
     private static int pineRuntimeStaticProbe(int value) {
@@ -744,7 +455,7 @@ public class ApplicationLoader extends Application {
     }
 
     @androidx.annotation.Keep
-    private static final class PineRuntimeProbe {
+    static final class PineRuntimeProbe {
         int constructorValue;
 
         @androidx.annotation.Keep
@@ -771,233 +482,6 @@ public class ApplicationLoader extends Application {
         }
     }
 
-    private static boolean verifyPineRuntimeHook() {
-        top.canyie.pine.callback.MethodHook.Unhook staticUnhook = null;
-        top.canyie.pine.callback.MethodHook.Unhook mixedUnhook = null;
-        top.canyie.pine.callback.MethodHook.Unhook constructorUnhook = null;
-        boolean passed = false;
-        try {
-            initializationPhase(PineInitPhase.STATIC_PREPARE);
-            final int staticInput = 0x4E47;
-            java.lang.reflect.Method staticProbe = ApplicationLoader.class
-                    .getDeclaredMethod("pineRuntimeStaticProbe", int.class);
-            staticProbe.setAccessible(true);
-            java.util.concurrent.atomic.AtomicBoolean staticBefore =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            java.util.concurrent.atomic.AtomicBoolean staticAfter =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            top.canyie.pine.callback.MethodHook staticCallback =
-                    new top.canyie.pine.callback.MethodHook() {
-                        @Override
-                        public void beforeCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.thisObject == null
-                                    && frame.args != null
-                                    && frame.args.length == 1
-                                    && frame.args[0] instanceof Integer;
-                            staticBefore.set(valid);
-                            if (valid) {
-                                frame.args[0] = staticInput;
-                            }
-                        }
-
-                        @Override
-                        public void afterCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.getResult() instanceof Integer
-                                    && ((Integer) frame.getResult())
-                                    == staticInput + 1;
-                            staticAfter.set(valid);
-                            if (valid) {
-                                frame.setResult(staticInput + 2);
-                            }
-                        }
-                    };
-            initializationPhase(PineInitPhase.STATIC_HOOK_BEGIN);
-            staticUnhook = top.canyie.pine.Pine.hook(
-                    staticProbe, staticCallback);
-            initializationPhase(PineInitPhase.STATIC_HOOK_END);
-            initializationPhase(PineInitPhase.STATIC_CALL_BEGIN);
-            Object staticResult = staticProbe.invoke(null, 1);
-
-            initializationPhase(PineInitPhase.STATIC_CALL_END);
-
-            initializationPhase(PineInitPhase.MIXED_PREPARE);
-            Object marker = new Object();
-            PineRuntimeProbe receiver = new PineRuntimeProbe();
-            java.lang.reflect.Method mixedProbe = PineRuntimeProbe.class
-                    .getDeclaredMethod(
-                            "mixedProbe",
-                            Object.class, int.class, long.class,
-                            Object.class, int.class, long.class,
-                            Object.class, int.class, long.class,
-                            Object.class, int.class, long.class,
-                            double.class);
-            mixedProbe.setAccessible(true);
-            java.util.concurrent.atomic.AtomicBoolean mixedBefore =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            java.util.concurrent.atomic.AtomicBoolean mixedAfter =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            top.canyie.pine.callback.MethodHook mixedCallback =
-                    new top.canyie.pine.callback.MethodHook() {
-                        @Override
-                        public void beforeCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.thisObject == receiver
-                                    && frame.args != null
-                                    && frame.args.length == 13
-                                    && frame.args[0] == marker
-                                    && frame.args[3] == marker
-                                    && frame.args[6] == marker
-                                    && frame.args[9] == marker;
-                            mixedBefore.set(valid);
-                            if (valid) {
-                                frame.args[1] = 7;
-                            }
-                        }
-
-                        @Override
-                        public void afterCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.thisObject == receiver
-                                    && frame.getResult() instanceof Long
-                                    && ((Long) frame.getResult()) == 51L;
-                            mixedAfter.set(valid);
-                            if (valid) {
-                                frame.setResult(52L);
-                            }
-                        }
-                    };
-            initializationPhase(PineInitPhase.MIXED_HOOK_BEGIN);
-            mixedUnhook = top.canyie.pine.Pine.hook(
-                    mixedProbe, mixedCallback);
-            initializationPhase(PineInitPhase.MIXED_HOOK_END);
-            initializationPhase(PineInitPhase.MIXED_CALL_BEGIN);
-            Object mixedResult = mixedProbe.invoke(
-                    receiver,
-                    marker, 1, 2L,
-                    marker, 3, 4L,
-                    marker, 5, 6L,
-                    marker, 7, 8L,
-                    9.0d);
-
-            initializationPhase(PineInitPhase.MIXED_CALL_END);
-
-            initializationPhase(PineInitPhase.CONSTRUCTOR_PREPARE);
-            java.lang.reflect.Constructor<PineRuntimeProbe> constructor =
-                    PineRuntimeProbe.class.getDeclaredConstructor(int.class);
-            constructor.setAccessible(true);
-            java.util.concurrent.atomic.AtomicBoolean constructorBefore =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            java.util.concurrent.atomic.AtomicBoolean constructorAfter =
-                    new java.util.concurrent.atomic.AtomicBoolean(false);
-            top.canyie.pine.callback.MethodHook constructorCallback =
-                    new top.canyie.pine.callback.MethodHook() {
-                        @Override
-                        public void beforeCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.thisObject instanceof PineRuntimeProbe
-                                    && frame.args != null
-                                    && frame.args.length == 1;
-                            constructorBefore.set(valid);
-                            if (valid) {
-                                frame.args[0] = 73;
-                            }
-                        }
-
-                        @Override
-                        public void afterCall(top.canyie.pine.Pine.CallFrame frame) {
-                            boolean valid = frame != null
-                                    && frame.thisObject instanceof PineRuntimeProbe
-                                    && ((PineRuntimeProbe) frame.thisObject)
-                                    .constructorValue == 73;
-                            constructorAfter.set(valid);
-                        }
-                    };
-            initializationPhase(PineInitPhase.CONSTRUCTOR_HOOK_BEGIN);
-            constructorUnhook = top.canyie.pine.Pine.hook(
-                    constructor, constructorCallback);
-            initializationPhase(PineInitPhase.CONSTRUCTOR_HOOK_END);
-            initializationPhase(PineInitPhase.CONSTRUCTOR_CALL_BEGIN);
-            PineRuntimeProbe constructed = constructor.newInstance(1);
-
-            initializationPhase(PineInitPhase.CONSTRUCTOR_CALL_END);
-            passed = staticBefore.get()
-                    && staticAfter.get()
-                    && staticResult instanceof Integer
-                    && ((Integer) staticResult) == staticInput + 2
-                    && mixedBefore.get()
-                    && mixedAfter.get()
-                    && mixedResult instanceof Long
-                    && ((Long) mixedResult) == 52L
-                    && constructorBefore.get()
-                    && constructorAfter.get()
-                    && constructed.constructorValue == 73;
-        } catch (Throwable t) {
-            Throwable cause = t instanceof java.lang.reflect.InvocationTargetException
-                    && t.getCause() != null ? t.getCause() : t;
-            FileLog.e("nimarko: Pine runtime hook smoke test failed", cause);
-        } finally {
-            passed &= unhookPineRuntimeProbe(
-                    constructorUnhook, "constructor", PineInitPhase.CONSTRUCTOR_UNHOOK_BEGIN,
-                    PineInitPhase.CONSTRUCTOR_UNHOOK_END);
-            passed &= unhookPineRuntimeProbe(mixedUnhook, "mixed", PineInitPhase.MIXED_UNHOOK_BEGIN,
-                    PineInitPhase.MIXED_UNHOOK_END);
-            passed &= unhookPineRuntimeProbe(staticUnhook, "static", PineInitPhase.STATIC_UNHOOK_BEGIN,
-                    PineInitPhase.STATIC_UNHOOK_END);
-        }
-        return passed;
-    }
-
-    private static boolean unhookPineRuntimeProbe(
-            top.canyie.pine.callback.MethodHook.Unhook unhook,
-            String name, PineInitPhase begin, PineInitPhase end) {
-        if (unhook == null) return true;
-        try {
-            initializationPhase(begin);
-            unhook.unhook();
-            initializationPhase(end);
-            return true;
-        } catch (Throwable t) {
-            FileLog.e("nimarko: Pine " + name
-                    + " smoke-test unhook failed", t);
-            return false;
-        }
-    }
-
-    public static boolean isPineAvailable() {
-        return ngPineInited;
-    }
-
-    public static boolean wasPineInitializationAttempted() {
-        return ngPineInitAttempted;
-    }
-
-    public static String getPineUnavailableReason() {
-        return ngPineUnavailableReason;
-    }
-
-    public static boolean awaitPineInitializationForHooks() {
-        if (ngPineInited || ngPineReady.getCount() == 0L) {
-            return ngPineInited;
-        }
-        long remaining = ngPineHookWaitDeadline - SystemClock.elapsedRealtime();
-        if (remaining <= 0L) {
-            ngPineUnavailableReason = "Pine initialization exceeded 30 seconds";
-            return false;
-        }
-        try {
-            ngPineReady.await(
-                    remaining, java.util.concurrent.TimeUnit.MILLISECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            ngPineUnavailableReason = "interrupted while waiting for Pine initialization";
-        }
-        return ngPineInited;
-    }
-
-    public static void ngAwaitPine() { ensurePineInited(); }
-
     @Override
     public void onCreate() {
         if (documentRendererProcess) {
@@ -1014,12 +498,13 @@ public class ApplicationLoader extends Application {
 
         app.nimarkogram.messenger.diagnostics.CrashDiagnostics.install(this);
         app.nimarkogram.messenger.diagnostics.CrashDiagnostics.recordEvent("startup", "on_create", "begin");
+
         try {
             app.nimarkogram.messenger.CrashHandler.install(this);
         } catch (Throwable ignored) {}
 
         try {
-            installPineRuntimeGuardIfNeeded();
+            PluginRuntimeBootstrap.installPineRuntimeGuardIfNeeded();
         } catch (Throwable ignored) {
         }
 
@@ -1038,10 +523,10 @@ public class ApplicationLoader extends Application {
 
         app.nimarkogram.messenger.utils.ui.SystemTextPaint.configure(
                 nmRawResources().getConfiguration(), app.nimarkogram.messenger.AppConfig.systemFonts);
+
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                app.nimarkogram.messenger.plugins.utils.NativeCrashHandler
-                        .schedulePreviousExitDiagnostics();
+                app.nimarkogram.messenger.distribution.ClientPlugins.exitDiagnostics();
             }
         } catch (Throwable t) {
             FileLog.e("nimarko: unable to schedule previous-exit diagnostics", t);
@@ -1094,8 +579,8 @@ public class ApplicationLoader extends Application {
 
         app.nimarkogram.messenger.diagnostics.CrashDiagnostics.recordEvent("startup", "native_library", "begin");
         NativeLoader.initNativeLibs(ApplicationLoader.applicationContext);
-
         app.nimarkogram.messenger.diagnostics.CrashDiagnostics.recordEvent("startup", "native_library", "complete");
+
         try {
             ConnectionsManager.native_setJava(false);
         } catch (UnsatisfiedLinkError error) {
@@ -1132,10 +617,12 @@ public class ApplicationLoader extends Application {
 
         applicationHandler = new Handler(applicationContext.getMainLooper());
 
+
         app.nimarkogram.messenger.CrashContext.install(applicationContext);
+
         AndroidUtilities.runOnUIThread(ApplicationLoader::startPushService);
 
-        LauncherIconController.tryFixLauncherIconIfNeeded();
+        LauncherIconController.scheduleLauncherIconRepair(applicationContext);
         ProxyRotationController.init();
 
         try {
@@ -1144,16 +631,8 @@ public class ApplicationLoader extends Application {
         } catch (Throwable ignored) {}
 
         try {
-            if (app.nimarkogram.messenger.AppConfig.pluginsEngine) {
-                app.nimarkogram.messenger.plugins.PluginsController.getInstance().init(() -> {
-                    if (!app.nimarkogram.messenger.plugins.PluginsController
-                            .getInstance().isInitialized()) {
-                        return;
-                    }
-                    app.nimarkogram.messenger.plugins.PluginsController.getInstance()
-                            .executeOnAppEvent(app.nimarkogram.messenger.plugins.PluginsConstants.APP_START);
-
-                });
+            if (app.nimarkogram.messenger.distribution.ClientPlugins.supported() && app.nimarkogram.messenger.AppConfig.pluginsEngine) {
+                app.nimarkogram.messenger.distribution.ClientPlugins.init();
             } else {
                 FileLog.d("NimarkoGram: pluginsEngine disabled, skipping plugin init");
             }
@@ -1195,7 +674,6 @@ public class ApplicationLoader extends Application {
         AndroidUtilities.runOnUIThread(() -> {
             try {
                 Intent svc = new Intent(applicationContext, NotificationsService.class);
-
                 if (shouldStart) {
                     if (shouldRunForeground) {
                         applicationContext.startForegroundService(svc);
@@ -1206,7 +684,6 @@ public class ApplicationLoader extends Application {
                     applicationContext.stopService(svc);
                 }
             } catch (Throwable ignore) {
-
             }
         });
     }
@@ -1214,6 +691,9 @@ public class ApplicationLoader extends Application {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        if (org.telegram.utils.twidget.WidgetEngineService.isEngineProcess()) {
+            return;
+        }
         if (documentRendererProcess) return;
         app.nimarkogram.messenger.utils.ui.SystemTextPaint.configure(
                 newConfig, app.nimarkogram.messenger.AppConfig.systemFonts);
@@ -1277,25 +757,51 @@ public class ApplicationLoader extends Application {
                     connectivityManager = (ConnectivityManager) ApplicationLoader.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE);
                 }
                 currentNetworkInfo = connectivityManager.getActiveNetworkInfo();
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    if (networkCallback == null) {
-                        networkCallback = new ConnectivityManager.NetworkCallback() {
-                            @Override
-                            public void onAvailable(@NonNull Network network) {
-                                lastKnownNetworkType = -1;
-                            }
-
-                            @Override
-                            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
-                                lastKnownNetworkType = -1;
-                            }
-                        };
-                        connectivityManager.registerDefaultNetworkCallback(networkCallback);
-                    }
-                }
             } catch (Throwable ignore) {
 
             }
+        }
+        ensureNetworkCallback(connectivityManager);
+    }
+
+    private static void ensureNetworkCallback(ConnectivityManager manager) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || manager == null || networkCallback != null
+                || SystemClock.elapsedRealtime() < nextNetworkCallbackAttempt
+                || !networkCallbackRegistering.compareAndSet(false, true)) return;
+        if (networkCallback != null) {
+            networkCallbackRegistering.set(false);
+            return;
+        }
+        try {
+            new Thread(() -> {
+                try {
+                    ConnectivityManager.NetworkCallback callback = new ConnectivityManager.NetworkCallback() {
+                        @Override
+                        public void onAvailable(@NonNull Network network) {
+                            lastKnownNetworkType = -1;
+                        }
+
+                        @Override
+                        public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities capabilities) {
+                            lastKnownNetworkType = -1;
+                        }
+
+                        @Override
+                        public void onLost(@NonNull Network network) {
+                            lastKnownNetworkType = -1;
+                        }
+                    };
+                    manager.registerDefaultNetworkCallback(callback);
+                    networkCallback = callback;
+                } catch (Exception error) {
+                    nextNetworkCallbackAttempt = SystemClock.elapsedRealtime() + 5000;
+                } finally {
+                    networkCallbackRegistering.set(false);
+                }
+            }, "network-callback-register").start();
+        } catch (Throwable error) {
+            nextNetworkCallbackAttempt = SystemClock.elapsedRealtime() + 5000;
+            networkCallbackRegistering.set(false);
         }
     }
 

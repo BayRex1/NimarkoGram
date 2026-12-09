@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Modifications Copyright (C) 2026 Ettacent -->
 <resources>
+    <string name="CompactMode">緊湊模式</string>
+    <string name="HeaderSettings">標題列</string>
+    <string name="HeaderDoneButtonColor">「完成」按鈕顏色</string>
+    <string name="HeaderDoneButtonColorGlass">白色</string>
+    <string name="HeaderDoneButtonColorAccent">藍色</string>
+    <string name="HeaderDoneButtonColorInfo">白色按鈕僅在有變更需要儲存時顯示。藍色按鈕一律顯示，但在沒有變更時會變暗。</string>
+    <string name="HeaderDoneButtonShape">「完成」按鈕樣式</string>
+    <string name="HeaderDoneButtonShapeIcon">圓形勾號</string>
+    <string name="HeaderDoneButtonShapeText">文字</string>
+    <string name="HeaderDoneButtonPreview">預覽</string>
+    <string name="HeaderDoneButtonPreviewChanges">有變更</string>
+    <string name="HeaderDoneButtonPreviewInfo">切換此開關，查看上方標題列中的按鈕在有無變更時的樣式。</string>
+    <string name="SettingsExperimental">實驗性功能</string>
     <string name="UseProxyWeb">WEB 代理</string>
     <string name="UseProxyWebInfo">WEB 代理透過獨立 WebView 中的 HTTPS 網頁連線。請輸入不含通訊協定前綴和路徑的主機名稱，以及 16 位元組的 MTProxy 金鑰。此功能為實驗性實作，僅供應用程式在前景執行時測試，需要最新版本的 Android System WebView。</string>
     <string name="AppName">MofGram</string>
@@ -298,7 +311,7 @@
     <string name="PluginsDocumentation">文件</string>
     <string name="PluginsTrusted">受信任的外掛</string>
     <string name="ForkedByNimarko">由 Nimarko 建立的分支版本</string>
-    <string name="PluginsPoweredBy">外掛引擎改編自 <![CDATA[<a href="https://github.com/exteraSquad/exteraGram">exteraGram</a>]]>。</string>
+    <string name="PluginsPoweredBy"><![CDATA[<a href="https://docs.nimarko.org/en/">文件 · NimarkoGram</a>]]></string>
     <string name="PluginsNotFound">尚未安裝任何外掛。</string>
     <string name="PluginNoDescription">無描述</string>
     <string name="PluginNoAuthor">作者不明</string>
@@ -621,7 +634,7 @@
     <string name="NM_BT_ForceOpenChats_Desc">搜尋按鈕一律搜尋聊天。</string>
     <string name="NM_BT_LayoutFooterDesc">點擊以啟用/停用，按住並拖曳可重新排序。</string>
     <string name="NM_BT_ShowSearchInTabs">分頁中的搜尋按鈕</string>
-    <string name="NM_BT_ShowSearchInTabs_Desc">在底部分頁列旁顯示一個圓形搜尋按鈕。長按該按鈕可開啟已封存聊天。</string>
+    <string name="NM_BT_ShowSearchInTabs_Desc">長按按鈕可開啟已封存的聊天。</string>
     <string name="NM_BT_EditorHeader">分頁</string>
     <string name="NM_BT_EditorFooter">點擊分頁可切換開關。長按可拖曳並重新排序。</string>
     <string name="NM_BT_ResetOrder">重設順序</string>
@@ -875,7 +888,7 @@
     <string name="NM_MZ_GifsAmplifier">GIF</string>
     <string name="NM_MZ_MediaAmplifier">相片和影片</string>
     <string name="NM_MZ_MediaAmplifier_Hint">注意：相片和影片可能會被縮小以配合聊天寬度。</string>
-    <string name="NM_MZ_LargerVoiceMessages">自動調整語音訊息長度</string>
+    <string name="NM_MZ_LargerVoiceMessages">加寬較長的語音訊息</string>
     <string name="NM_PR_LockedChats">鎖定的聊天</string>
     <string name="NM_PR_LockedChatsTtl">要求生物辨識</string>
     <string name="NM_PR_LockedChatsTtl_Always">每次詢問</string>
@@ -1028,11 +1041,11 @@
     <string name="NM_DisableCam_Desc">相機按鈕將顯示在圖庫按鈕旁邊。\n點擊開啟 Telegram 相機，長按啟動系統相機。</string>
     <string name="NM_Header_Videomessages">視訊訊息</string>
     <string name="NM_CameraDualCamera">雙鏡頭</string>
-    <string name="NM_CameraDualCamera_Desc">使用雙鏡頭錄製視訊訊息，以便錄製時更快地切換鏡頭。更耗電。</string>
+    <string name="NM_CameraDualCamera_Desc">讓前後鏡頭保持就緒，錄製視訊訊息時能更快切換。耗電量會增加。</string>
     <string name="NM_RearCam">使用後置鏡頭</string>
     <string name="NM_RearCam_Desc">錄製視訊訊息時改用後置而非前置鏡頭</string>
     <string name="NM_CameraUW">從超廣角開始</string>
-    <string name="NM_CameraUW_Desc">視訊訊息將從超廣角鏡頭開始錄製（如果裝置的 API 支援）</string>
+    <string name="NM_CameraUW_Desc">使用後置鏡頭開始錄製視訊訊息時，若支援超廣角，會使用超廣角鏡頭。</string>
     <string name="NM_CameraStabilisation">相機防手震</string>
     <string name="NM_CAM_Improvements">改進</string>
     <string name="NM_CAM_VideoQuality">視訊畫質</string>
@@ -1066,11 +1079,11 @@
     <string name="NM_ZoomSliderPosition_Bottom">底部</string>
     <string name="NM_ZoomSliderPosition_Right">右側</string>
     <string name="NM_ZoomSliderPosition_Left">左側</string>
-    <string name="NM_CameraTypeSystem">系統</string>
+    <string name="NM_CameraTypeSystem">手機相機</string>
     <string name="NM_DefaultCameraDesc">使用 Telegram 內建相機。</string>
     <string name="NM_CameraXDesc">CameraX 僅在 <![CDATA[<a href="https://developer.android.com/training/camerax/devices">部分裝置</a>]]> 上受支援，特效和濾鏡的支援取決於你的製造商。</string>
-    <string name="NM_Camera2Desc">啟用 Camera2 後，所有在開啟 Camera2 時隱藏的功能都將無法使用。</string>
-    <string name="NM_SystemCameraDesc">直接存取系統相機（不適用於視訊訊息）。</string>
+    <string name="NM_Camera2Desc"><![CDATA[使用 <b>Camera2</b> 拍攝相片、影片、限時動態和視訊訊息。]]></string>
+    <string name="NM_SystemCameraDesc"><![CDATA[從<b>附件選單</b>開啟手機的相機 App。]]></string>
     <string name="NM_MP_DisablePremiumStatuses_Desc">在側邊選單之外隱藏 Premium 表情狀態</string>
     <string name="NM_ChooseFolderIcon">選擇圖示</string>
     <string name="CG_ChooseFolderIcon">選擇圖示</string>
@@ -1169,7 +1182,7 @@
     <string name="NM_LargeVoiceMessages_Desc">語音訊息氣泡的長度將根據錄製時長而定，並自動適應螢幕寬度。</string>
     <string name="NM_MainTabs_DoubleTap_Desc">雙擊聊天分頁可開啟「收藏訊息」。雙擊個人資料分頁（若已隱藏則雙擊設定）可切換帳號。</string>
     <string name="NM_MainTabs_ForceOpenChats">一律在聊天中搜尋</string>
-    <string name="NM_MainTabs_ForceOpenChats_Desc">啟用後，搜尋按鈕一律開啟聊天搜尋。停用後，則搜尋目前頁面的內容（例如設定或聯絡人）。</string>
+    <string name="NM_MainTabs_ForceOpenChats_Desc">關閉時會搜尋目前畫面的內容。</string>
     <string name="NM_MainTabs_Layout">分頁</string>
     <string name="NM_MainTabs_Layout_Desc">點按可啟用/停用，按住並拖動可重新排序。</string>
     <string name="NM_MainTabs_OpenSettings">滑動開啟設定</string>
@@ -1217,19 +1230,19 @@
     <string name="NM_ShowSeconds">時間顯示秒數</string>
     <string name="NM_Slider_MediaAmplifier">照片和影片</string>
     <string name="NM_Slider_MediaAmplifier_Hint">對相簿（組合媒體）無效</string>
-    <string name="CG_LastSeenNow">剛剛上線</string>
-    <string name="CG_LastSeenMinutes_one">%1$d 分鐘前上線</string>
-    <string name="CG_LastSeenMinutes_few">%1$d 分鐘前上線</string>
-    <string name="CG_LastSeenMinutes_many">%1$d 分鐘前上線</string>
-    <string name="CG_LastSeenMinutes_other">%1$d 分鐘前上線</string>
-    <string name="CG_LastSeenHours_one">%1$d 小時前上線</string>
-    <string name="CG_LastSeenHours_few">%1$d 小時前上線</string>
-    <string name="CG_LastSeenHours_many">%1$d 小時前上線</string>
-    <string name="CG_LastSeenHours_other">%1$d 小時前上線</string>
-    <string name="CG_SafeStars_buy">透過 SafeStars 購買</string>
-    <string name="CG_SafeStars_Desc">多鏈 &amp; 無需 KYC</string>
-    <string name="CG_SafeStars_BuyPremiumButton">在網站上查看</string>
-    <string name="CG_SafeStars_buy_Telegram">透過 Telegram 購買星星</string>
+    <string name="NM_LastSeenNow">剛剛上線</string>
+    <string name="NM_LastSeenMinutes_one">%1$d 分鐘前上線</string>
+    <string name="NM_LastSeenMinutes_few">%1$d 分鐘前上線</string>
+    <string name="NM_LastSeenMinutes_many">%1$d 分鐘前上線</string>
+    <string name="NM_LastSeenMinutes_other">%1$d 分鐘前上線</string>
+    <string name="NM_LastSeenHours_one">%1$d 小時前上線</string>
+    <string name="NM_LastSeenHours_few">%1$d 小時前上線</string>
+    <string name="NM_LastSeenHours_many">%1$d 小時前上線</string>
+    <string name="NM_LastSeenHours_other">%1$d 小時前上線</string>
+    <string name="NM_SafeStars_buy">透過 SafeStars 購買</string>
+    <string name="NM_SafeStars_Desc">多鏈 &amp; 無需 KYC</string>
+    <string name="NM_SafeStars_BuyPremiumButton">在網站上查看</string>
+    <string name="NM_SafeStars_buy_Telegram">透過 Telegram 購買星星</string>
     <string name="NM_Camera_HDR">HDR</string>
     <string name="NM_Camera_Night">夜景模式</string>
     <string name="NM_Camera_SlowMo">慢動作</string>

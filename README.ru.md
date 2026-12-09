@@ -16,7 +16,7 @@
   <img alt="MofGram 13.2.1" src="https://img.shields.io/badge/MofGram-13.2.1-ff4fa3">
   <a href="LICENSE"><img alt="Лицензия GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-6f42c1"></a>
   <img alt="Android 7.0 и новее" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white">
-  <img alt="Telegram 13.2.1" src="https://img.shields.io/badge/Telegram-13.2.1-26A5E4?logo=telegram&logoColor=white">
+  <img alt="Telegram 13.4.4" src="https://img.shields.io/badge/Telegram-13.4.4-26A5E4?logo=telegram&logoColor=white">
 </p>
 
 <p align="center">
@@ -51,7 +51,7 @@ MofGram расширяет возможности [Telegram для Android](http
 | --- | --- |
 | JDK | 17 |
 | Android SDK / Build Tools | 36 / 36.0.0 |
-| Android NDK | 26.3.11579264 |
+| Android NDK | 27.2.12479018 |
 | CMake | 3.22.1 |
 | Python | 3.11 для среды сборки Chaquopy |
 
@@ -112,7 +112,6 @@ TMessagesProj_AppStandalone/build/outputs/apk/afat/standalone/app.apk
 ## Благодарности
 
 - [Telegram для Android](https://github.com/DrKLO/Telegram) — исходный клиент.
-- [Cherrygram](https://github.com/arsLan4k1390/Cherrygram) — отдельные открытые компоненты интерфейса, сохранённые с указанием происхождения в коде.
 - [Pine](https://github.com/canyie/pine) — движок, используемый средой перехватов.
 - Авторы открытых библиотек, чьи лицензии и уведомления сохранены в репозитории.
 
