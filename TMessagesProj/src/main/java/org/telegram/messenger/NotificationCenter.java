@@ -871,6 +871,9 @@ public class NotificationCenter {
         if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
             DeletedMessagesController.onNotification(currentAccount, id, args);
         }
+        if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
+            DeletedMessagesController.onNotification(currentAccount, id, args);
+        }
         if (id == updateInterfaces && args == null) return;
         if (BuildVars.DEBUG_VERSION) {
             if (Thread.currentThread() != ApplicationLoader.applicationHandler.getLooper().getThread()) {
