@@ -555,4 +555,24 @@
     <string name="NM_PluginInstallErrorNamed">Could not install the plugin “%1$s”.</string>
     <string name="NM_PluginEnableAfterInstallErrorNamed">The plugin “%1$s” was installed, but could not be enabled.</string>
     <string name="NM_ChannelWallpaperTitle">Channel wallpaper</string>
+    <!-- Compatibility strings restored for the 13.4.4 source set. -->
+    <string name="NM_CreatedDate">**%1$s** был создан **%2$s**</string>
+    <string name="NM_FwdMenu_Authorship">Имя отправителя</string>
+    <string name="NM_FwdMenu_Captions">Подписи</string>
+    <string name="NM_FwdMenu_Notify">Уведомить</string>
+    <string name="NM_JoinedDate">Вы присоединились к **%1$s** **%2$s**</string>
+    <string name="NM_RegistrationDate">**%1$s** присоединился(ась) к Telegram **%2$s**</string>
+    <string name="NM_RegistrationDateApproximately">приблизительно %s</string>
+    <string name="NM_RegistrationDateFailed">Не удалось получить дату регистрации.</string>
+    <string name="NM_RegistrationDateNewer">позже, чем %s</string>
+    <string name="NM_RegistrationDateOlder">ранее, чем %s</string>
+    <string name="NM_ReplyContainsEmojiPack">В этом ответе используются эмодзи из набора **%s**</string>
+    <string name="NM_Sleep">Таймер сна</string>
+    <string name="NM_Sleep_Disabled">Таймер сна отключен</string>
+    <string name="NM_Sleep_Permission">Разрешите NimarkoGram устанавливать точные будильники, чтобы таймер сна работал корректно.</string>
+    <string name="NM_Sleep_Timer">Таймер сна установлен на **%s**</string>
+    <string name="NM_LastSeenNow">был(а) только что</string>
+    <string name="NM_SafeStars_buy">Купить через SafeStars</string>
+    <string name="NM_SafeStars_Desc">Мультичейн и без KYC</string>
+    <string name="NM_SafeStars_BuyPremiumButton">Проверить на сайте</string>
 </resources>
