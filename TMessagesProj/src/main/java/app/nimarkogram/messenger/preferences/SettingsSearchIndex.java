@@ -56,6 +56,8 @@ final class SettingsSearchIndex {
     static final int SCREEN_MESSAGE_MENU_ORDER = 20;
     static final int SCREEN_WHITELIST = 21;
     static final int SCREEN_PLUGIN_SETTINGS = 22;
+    static final int SCREEN_ROUND_VIDEO = 23;
+    static final int ACTION_UPDATES = 100;
     static final int ACTION_SOURCE = 101;
     static final int ACTION_RESTART = 102;
 
