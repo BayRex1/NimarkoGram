@@ -27847,6 +27847,7 @@ public class ChatActivity extends BaseFragment implements
             if (feedStackOwner instanceof ChannelFeedActivity feed) feed.onFeedHistoryPageDelivered(this);
         }
     }
+    }
 
     private void didReceivedNotification2(int id, int account, final Object... args) {
         if (id == NotificationCenter.invalidateMotionBackground) {
