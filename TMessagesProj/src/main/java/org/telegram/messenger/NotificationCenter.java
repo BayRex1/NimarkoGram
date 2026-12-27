@@ -862,15 +862,8 @@ public class NotificationCenter {
     }
 
     @UiThread
-    public void postNotificationNameInternal(int id, boolean allowDuringAnimation, Object... args) {
-        if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
-            DeletedMessagesController.onNotification(currentAccount, id, args);
-        }
     public void postNotificationNameInternal(int id, boolean allowDuringAnimation, Object... supplied) {
         final Object[] args = notificationArgs(id, supplied);
-        if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
-            DeletedMessagesController.onNotification(currentAccount, id, args);
-        }
         if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
             DeletedMessagesController.onNotification(currentAccount, id, args);
         }
