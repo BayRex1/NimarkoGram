@@ -3057,8 +3057,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
             }
             if (currentPayStars != payStars) {
                 AlertsCreator.ensurePaidMessageConfirmation(currentAccount, peer, Math.max(1, messages.size()), newPayStars -> {
-                    sendMessage(messages, peer, forwardFromMyName, hideCaption, notify, finalScheduleDate, scheduleRepeatPeriod, replyToTopMsg, video_timestamp, newPayStars, monoForumPeerId, suggestionParams);
-                    sendMessage(messages, peer, forwardFromMyName, hideCaption, notify, scheduleDate, scheduleRepeatPeriod,
+                    sendMessage(messages, peer, forwardFromMyName, hideCaption, notify, finalScheduleDate, scheduleRepeatPeriod,
                             replyToTopMsg, video_timestamp, newPayStars, monoForumPeerId, suggestionParams, sourceStillAllowed);
                 });
                 return 0;
