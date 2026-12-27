@@ -14,6 +14,7 @@ on:
   push:
     branches:
       - feature/mogram-gifts-native-integration
+      - update/tg-13.4.4
       - main
     tags:
       - "v*"
@@ -103,7 +104,7 @@ jobs:
           path: MofGram-1.0.0.apk
 
       - name: Publish GitHub release
-        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || github.event.inputs.publish == 'true'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.publish == 'true'
         shell: bash
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
