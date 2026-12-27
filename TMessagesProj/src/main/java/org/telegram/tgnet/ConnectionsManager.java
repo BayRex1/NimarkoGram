@@ -699,8 +699,9 @@ public class ConnectionsManager extends BaseController {
             runManagedResponse(userOnComplete, response, error, producer);
         };
         final RequestDelegate onComplete = userOnComplete == null ? null
-                : releaseOwner == null ? (response, error) -> postHookCallback.run(response, error, null)
-                : new ManagedRequestDelegate(postHookCallback, releaseOwner);
+                : releaseOwner == null && cancellation == null
+                ? (response, error) -> postHookCallback.run(response, error, null)
+                : new ManagedRequestDelegate(postHookCallback, releaseOwner, cancellation);
         // AyuGram Ghost Mode: apply each privacy option independently.
         if (!app.nimarkogram.messenger.ayugram.AyuConfig.sendUploadProgress
                 && (object instanceof TLRPC.TL_messages_setTyping
@@ -743,22 +744,9 @@ public class ConnectionsManager extends BaseController {
             }
             return;
         }
-            try {
-                android.util.Pair<Long, Integer> readInfo =
-                        app.nimarkogram.messenger.ayugram.utils.AyuGhostUtils
-                                .getDialogIdAndMessageIdFromRequest(object);
-                if (readInfo != null) {
-                    app.nimarkogram.messenger.ayugram.sync.AyuSyncController
-                            .getInstance().syncRead(currentAccount, readInfo.first, readInfo.second);
-                }
-            } catch (Throwable t) {
-                FileLog.e("Ghost Mode: cross-device read sync failed", t);
-            }
         if (BuildVars.LOGS_ENABLED) {
             FileLog.d("send request " + object + " with token = " + requestToken);
         }
-                : releaseOwner == null && cancellation == null ? (response, error) -> postHookCallback.run(response, error, null)
-                : new ManagedRequestDelegate(postHookCallback, releaseOwner, cancellation);
         NativeByteBuffer buffer = null;
         boolean submitted = false;
         RequestCallbacks registeredCallbacks = null;
