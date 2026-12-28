@@ -631,4 +631,18 @@
     <string name="RoundVideoComposition">Оформление</string>
     <string name="RoundVideoCompositionEnabled">Эффекты видеокружков</string>
     <string name="RoundVideoCompositionInfo">Если отключить эффекты, видео останется квадратным, без размытия и затемнения за пределами круга и без наложений Telegram.</string>
+
+    <string name="NM_LastSeenNow">был(а) только что</string>
+    <plurals name="NM_LastSeenMinutes">
+        <item quantity="one">был(а) %1$d минуту назад</item>
+        <item quantity="few">был(а) %1$d минуты назад</item>
+        <item quantity="many">был(а) %1$d минут назад</item>
+        <item quantity="other">был(а) %1$d минут назад</item>
+    </plurals>
+    <plurals name="NM_LastSeenHours">
+        <item quantity="one">был(а) %1$d час назад</item>
+        <item quantity="few">был(а) %1$d часа назад</item>
+        <item quantity="many">был(а) %1$d часов назад</item>
+        <item quantity="other">был(а) %1$d часов назад</item>
+    </plurals>
 </resources>
