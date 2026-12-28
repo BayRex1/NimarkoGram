@@ -571,17 +571,13 @@
     <string name="NM_Sleep_Disabled">Таймер сна отключен</string>
     <string name="NM_Sleep_Permission">Разрешите NimarkoGram устанавливать точные будильники, чтобы таймер сна работал корректно.</string>
     <string name="NM_Sleep_Timer">Таймер сна установлен на **%s**</string>
-    <string name="NM_LastSeenNow">был(а) только что</string>
+    <string name="NM_LastSeenNow">last seen just now</string>
     <string name="NM_SafeStars_buy">Купить через SafeStars</string>
     <string name="NM_SafeStars_Desc">Мультичейн и без KYC</string>
     <string name="NM_SafeStars_BuyPremiumButton">Проверить на сайте</string>
 
-    <plurals name="NM_LastSeenMinutes">
-        <item quantity="one">last seen %1$d minute ago</item>
-        <item quantity="other">last seen %1$d minutes ago</item>
-    </plurals>
-    <plurals name="NM_LastSeenHours">
-        <item quantity="one">last seen %1$d hour ago</item>
-        <item quantity="other">last seen %1$d hours ago</item>
-    </plurals>
+    <string name="NM_LastSeenMinutes_one">last seen %1$d minute ago</string>
+    <string name="NM_LastSeenMinutes_other">last seen %1$d minutes ago</string>
+    <string name="NM_LastSeenHours_one">last seen %1$d hour ago</string>
+    <string name="NM_LastSeenHours_other">last seen %1$d hours ago</string>
 </resources>
