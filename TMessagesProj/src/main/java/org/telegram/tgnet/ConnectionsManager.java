@@ -529,14 +529,14 @@ public class ConnectionsManager extends BaseController {
     }
 
     private static void completeCancelledDialogsRequest(TLObject request, RequestDelegate callback) {
-        if (request instanceof TLRPC.TL_messages_getDialogs && callback != null) {
-            TLRPC.TL_error error = new TLRPC.TL_error();
-            error.code = -2000;
-            error.text = "PLUGIN_REQUEST_CANCELLED";
-            if (!Utilities.stageQueue.postRunnable(() -> callback.run(null, error))) {
-                cancelManagedRequestCallback(callback);
-            }
-        } else {
+        if (callback == null) {
+            return;
+        }
+        // Complete every cancelled request so loaders do not wait forever for a callback.
+        TLRPC.TL_error error = new TLRPC.TL_error();
+        error.code = -2000;
+        error.text = "PLUGIN_REQUEST_CANCELLED";
+        if (!Utilities.stageQueue.postRunnable(() -> callback.run(null, error))) {
             cancelManagedRequestCallback(callback);
         }
     }
