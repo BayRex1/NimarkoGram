@@ -6795,6 +6795,14 @@ public class RichMessageLayout {
         }
     }
 
+    private static boolean hasMediaFile(int account, TLObject media, boolean cacheFirst) {
+        final FileLoader loader = FileLoader.getInstance(account);
+        final File first = loader.getPathToAttach(media, cacheFirst);
+        if (first != null && first.exists()) return true;
+        final File other = loader.getPathToAttach(media, !cacheFirst);
+        return other != null && !other.equals(first) && other.exists();
+    }
+
     public static abstract class RichMediaBlock extends RichBlock
         implements DownloadController.FileDownloadProgressListener {
 
@@ -7131,7 +7139,7 @@ public class RichMessageLayout {
             }
             final AnimatedFileDrawable animation = imageReceiver.getAnimation();
             final boolean animationActive = animation != null && (animation.hasBitmap() || imageReceiver.isAnimationRunning());
-            if (fileExists() || isAnimatedContent() && animationActive) {
+            if (animationActive && isAnimatedContent() || fileExists()) {
                 DownloadController.getInstance(root.currentAccount).removeLoadingFileObserver(this);
                 if (isRealVideo() && !animationActive) {
                     buttonState = 3;
@@ -7268,6 +7276,7 @@ public class RichMessageLayout {
         protected void applyImage(boolean allowMedia) {
             if (photo == null || sizeFull == null) return;
             final ImageLocation thumbLoc = strippedSize != null ? ImageLocation.getForPhoto(strippedSize, photo) : null;
+            imageReceiver.setStrippedLocation(ImageLocation.getForPhoto(sizeFull, photo));
             if (allowMedia) {
                 imageReceiver.setImage(
                     null, null,
@@ -7293,9 +7302,7 @@ public class RichMessageLayout {
         @Override
         protected boolean fileExists() {
             if (sizeFull == null) return true;
-            final File p1 = FileLoader.getInstance(root.currentAccount).getPathToAttach(sizeFull, true);
-            final File p2 = FileLoader.getInstance(root.currentAccount).getPathToAttach(sizeFull, false);
-            return p1.exists() || (p2 != null && p2.exists());
+            return hasMediaFile(root.currentAccount, sizeFull, true);
         }
 
         @Override
@@ -7393,6 +7400,7 @@ public class RichMessageLayout {
             if (document == null) return;
             final ImageLocation thumbLoc = strippedThumb != null ? ImageLocation.getForDocument(strippedThumb, document) : null;
             final ImageLocation imageLoc = previewThumb != null ? ImageLocation.getForDocument(previewThumb, document) : null;
+            imageReceiver.setStrippedLocation(ImageLocation.getForDocument(document));
             if (allowMedia && isVideo && (allowAutoplay() || mediaForced)) {
                 imageReceiver.setAllowStartAnimation(true);
                 imageReceiver.setAutoRepeat(1);
@@ -7420,9 +7428,7 @@ public class RichMessageLayout {
         @Override
         protected boolean fileExists() {
             if (document == null) return true;
-            final File p1 = FileLoader.getInstance(root.currentAccount).getPathToAttach(document);
-            final File p2 = FileLoader.getInstance(root.currentAccount).getPathToAttach(document, true);
-            return (p1 != null && p1.exists()) || (p2 != null && p2.exists());
+            return hasMediaFile(root.currentAccount, document, false);
         }
 
         @Override
@@ -8372,14 +8378,10 @@ public class RichMessageLayout {
 
         public boolean fileExists() {
             if (sizeFull != null) {
-                final File p1 = FileLoader.getInstance(root.currentAccount).getPathToAttach(sizeFull, true);
-                final File p2 = FileLoader.getInstance(root.currentAccount).getPathToAttach(sizeFull, false);
-                return p1.exists() || (p2 != null && p2.exists());
+                return hasMediaFile(root.currentAccount, sizeFull, true);
             }
             if (document != null) {
-                final File p1 = FileLoader.getInstance(root.currentAccount).getPathToAttach(document);
-                final File p2 = FileLoader.getInstance(root.currentAccount).getPathToAttach(document, true);
-                return (p1 != null && p1.exists()) || (p2 != null && p2.exists());
+                return hasMediaFile(root.currentAccount, document, false);
             }
             return true;
         }
@@ -8495,7 +8497,7 @@ public class RichMessageLayout {
             }
             final AnimatedFileDrawable animation = imageReceiver.getAnimation();
             final boolean animationActive = animation != null && (animation.hasBitmap() || imageReceiver.isAnimationRunning());
-            if (fileExists() || isVideo && animationActive) {
+            if (isVideo && animationActive || fileExists()) {
                 DownloadController.getInstance(root.currentAccount).removeLoadingFileObserver(this);
                 if (realVideo && !animationActive) {
                     buttonState = 3;

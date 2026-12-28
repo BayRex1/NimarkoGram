@@ -3,6 +3,7 @@
 package org.telegram.ui.Stories.recorder;
 
 import app.nimarkogram.messenger.utils.AppMotionBlur;
+import app.nimarkogram.messenger.notifications.InAppNotifications;
 import static org.telegram.messenger.AndroidUtilities.dp;
 import static org.telegram.messenger.AndroidUtilities.dpf2;
 import static org.telegram.messenger.AndroidUtilities.ilerp;
@@ -587,10 +588,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             setupBackDispatcher();
         }
 
-        // Avoid a hard black flash while the camera graph is warming up. The
-        // stored frame is already tiny and strongly blurred; getCameraThumb()
-        // additionally dims it so it reads as a neutral placeholder rather
-        // than an old live frame. CameraView fades it on the first real frame.
         collageLayoutView.setCameraThumb(getCameraThumb());
 
         if (botId == 0) {
@@ -855,6 +852,15 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         if (!isShown) {
             return;
         }
+        cancelPendingPhoto();
+        cancelPendingVideoStart();
+        cancelPlayerAwait();
+        videoPreviewOnResume = null;
+        if (downloadButton != null) downloadButton.setEntry(null);
+        if (savingFilter != null) {
+            savingFilter.cancelFilterUpdate();
+            savingFilter = null;
+        }
 
         if (privacySheet != null) {
             privacySheet.dismiss();
@@ -1020,12 +1026,17 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             return;
         }
         isShown = false;
+        videoPreviewOnResume = null;
         if (captionEdit != null) {
             captionEdit.editText.onDestroy();
         }
         AndroidUtilities.unlockOrientation(activity);
         if (cameraView != null) {
-            if (takingVideo) {
+            if (outputFile != null && !wasSend) {
+                CameraController.getInstance().stopViewRecording(outputFile, true);
+                File actual = cameraView.resolveRecordingFile(outputFile);
+                if (actual != null && actual != outputFile) actual.delete();
+            } else if (takingVideo) {
                 CameraController.getInstance().stopVideoRecording(cameraView.getCameraSession(), false);
             }
             destroyCameraView(false);
@@ -2010,6 +2021,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
     /* EDIT_MODE_FILTER */
     private PhotoFilterView photoFilterView;
+    private StoryEntry savingFilter;
     private PhotoFilterView.EnhanceView photoFilterEnhanceView;
     private TextureView photoFilterViewTextureView;
     private PhotoFilterBlurControl photoFilterViewBlurControl;
@@ -2031,6 +2043,10 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
     private int mode = MODE_PHOTO;
     private boolean takingPhoto = false;
+    private File pendingVideoStart;
+    private boolean cameraPaused;
+    private StoryEntry videoPreviewOnResume;
+    private boolean videoPreviewReady;
     private boolean takingVideo = false;
     private boolean stoppingTakingVideo = false;
     private boolean awaitingPlayer = false;
@@ -2728,7 +2744,8 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         downloadButton = new DownloadButton(context, done -> {
             applyPaint();
             applyPaintMessage();
-            applyFilter(done);
+            StoryEntry entry = outputEntry;
+            applyFilter(done, () -> downloadButton.cancelPreparation(entry));
         }, currentAccount, windowView, resourcesProvider);
 
         muteHint = new HintView2(activity, HintView2.DIRECTION_TOP)
@@ -3200,6 +3217,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
     }
 
     private void processDone() {
+        if (preparingUpload || outputEntry == null || privacySheet != null && privacySheet.busy()) return;
         if (privacySheet != null) {
             privacySheet.dismiss();
             privacySheet = null;
@@ -3216,7 +3234,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             captionEdit.captionLimitToast();
             return;
         }
-        if (outputEntry == null || !outputEntry.isEdit && outputEntry.botId == 0) {
+        if (!outputEntry.isEdit && outputEntry.botId == 0) {
             StoriesController.StoryLimit storyLimit = MessagesController.getInstance(currentAccount).storiesController.checkStoryLimit();
             if (storyLimit != null && storyLimit.active(currentAccount, getCount())) {
                 showLimitReachedSheet(storyLimit, false);
@@ -3235,27 +3253,29 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 return;
             }
         }
+        final StoryEntry editing = outputEntry;
+        final long session = InAppNotifications.session(currentAccount);
+        final long owner = UserConfig.getInstance(currentAccount).getClientUserId();
         if (outputEntry.isEdit || outputEntry.botId != 0) {
             outputEntry.editedPrivacy = false;
-            applyFilter(null);
-            upload(true);
+            applyFilter(() -> {
+                if (editing == outputEntry && InAppNotifications.isCurrent(currentAccount, owner, session)) upload(true);
+            }, null);
         } else {
             if (selectedDialogId != 0) {
                 outputEntry.peer = MessagesController.getInstance(currentAccount).getInputPeer(selectedDialogId);
             }
             previewView.updatePauseReason(3, true);
-            privacySheet = new StoryPrivacyBottomSheet(activity, outputEntry.period, resourcesProvider)
-                    .setValue(outputEntry.privacy)
+            privacySheet = new StoryPrivacyBottomSheet(activity, outputEntry.period, resourcesProvider, currentAccount)
+                    .setValue(StoryPrivacySelector.forEditor(currentAccount, editing))
                     .setPeer(outputEntry.peer)
                     .setCanChangePeer(canChangePeer)
                     .whenDismiss(privacy -> {
-                        if (outputEntry != null) {
-                            outputEntry.privacy = privacy;
-                        }
+                        if (outputEntry != editing || !InAppNotifications.isCurrent(currentAccount, owner, session)
+                                || editing.peer != null && DialogObject.getPeerDialogId(editing.peer) < 0) return;
+                        editing.setPrivacy(privacy);
                         if (entries != null) {
-                            for (StoryEntry entry : entries) {
-                                entry.privacy = privacy;
-                            }
+                            for (StoryEntry entry : entries) entry.setPrivacy(privacy);
                         }
                     })
                     .allowCover(!collageLayoutView.hasLayout())
@@ -3263,9 +3283,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     .isEdit(false)
                     .setWarnUsers(getUsersFrom(captionEdit.getText()))
                     .whenSelectedPeer(peer -> {
-                        if (outputEntry == null) {
-                            return;
-                        }
+                        if (outputEntry != editing || !InAppNotifications.isCurrent(currentAccount, owner, session)) return;
                         outputEntry.peer = peer == null ? new TLRPC.TL_inputPeerSelf() : peer;
                         if (entries != null) {
                             for (StoryEntry entry : entries) {
@@ -3274,9 +3292,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                         }
                     })
                     .whenSelectedAlbums(albums -> {
-                        if (outputEntry == null) {
-                            return;
-                        }
+                        if (outputEntry != editing || !InAppNotifications.isCurrent(currentAccount, owner, session)) return;
                         outputEntry.albums = albums;
                         if (entries != null) {
                             for (StoryEntry entry : entries) {
@@ -3285,32 +3301,41 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                         }
                     })
                     .whenSelectedRules((privacy, allowComments, allowScreenshots, keepInProfile, isRtmpStream, sendAs, pricePerComment, whenDone, cancelled) -> {
-                        if (outputEntry == null) {
+                        boolean personal = sendAs == null || DialogObject.getPeerDialogId(sendAs) >= 0;
+                        if (outputEntry != editing || !InAppNotifications.isCurrent(currentAccount, owner, session)
+                                || personal && !privacy.hasCompleteRules()) {
+                            if (cancelled != null) cancelled.run();
                             return;
                         }
+                        final StoryPrivacyBottomSheet submitting = privacySheet;
                         previewView.updatePauseReason(5, true);
-                        outputEntry.privacy = privacy;
-                        StoryPrivacySelector.save(currentAccount, outputEntry.privacy);
-                        outputEntry.pinned = keepInProfile;
-                        outputEntry.allowScreenshots = allowScreenshots;
-                        outputEntry.privacyRules.clear();
-                        outputEntry.privacyRules.addAll(privacy.rules);
-                        outputEntry.editedPrivacy = true;
-                        outputEntry.peer = sendAs;
-                        if (entries != null) {
-                            for (StoryEntry entry : entries) {
-                                entry.privacy = privacy;
-                                entry.pinned = keepInProfile;
-                                entry.allowScreenshots = allowScreenshots;
-                                entry.privacyRules.clear();
-                                entry.privacyRules.addAll(privacy.rules);
-                                entry.editedPrivacy = true;
-                                entry.peer = sendAs;
-                            }
-                        }
                         applyFilter(() -> {
-                            whenDone.run();
+                            if (outputEntry != editing || !InAppNotifications.isCurrent(currentAccount, owner, session)
+                                    || submitting == null || privacySheet != submitting || !submitting.canSubmit(sendAs, privacy)) {
+                                if (previewView != null) previewView.updatePauseReason(5, false);
+                                if (cancelled != null) cancelled.run();
+                                return;
+                            }
+                            outputEntry.setPrivacy(privacy);
+                            if (personal) StoryPrivacySelector.save(currentAccount, privacy);
+                            outputEntry.pinned = keepInProfile;
+                            outputEntry.allowScreenshots = allowScreenshots;
+                            outputEntry.editedPrivacy = true;
+                            outputEntry.peer = sendAs;
+                            if (entries != null) {
+                                for (StoryEntry entry : entries) {
+                                    entry.setPrivacy(privacy);
+                                    entry.pinned = keepInProfile;
+                                    entry.allowScreenshots = allowScreenshots;
+                                    entry.editedPrivacy = true;
+                                    entry.peer = sendAs;
+                                }
+                            }
+                            if (whenDone != null) whenDone.run();
                             upload(true);
+                        }, () -> {
+                            if (previewView != null) previewView.updatePauseReason(5, false);
+                            if (cancelled != null) cancelled.run();
                         });
                     }, false);
             if (outputEntry.isVideo) {
@@ -3333,8 +3358,10 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     navigateTo(PAGE_COVER, true);
                 });
             }
-            privacySheet.setOnDismissListener(di -> {
-                previewView.updatePauseReason(3, false);
+            final StoryPrivacyBottomSheet shown = privacySheet;
+            shown.setOnDismissListener(di -> {
+                if (privacySheet != shown) return;
+                if (previewView != null) previewView.updatePauseReason(3, false);
                 privacySheet = null;
             });
             privacySheet.show();
@@ -3342,12 +3369,92 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
     }
 
 
+    private static final class LiveStartRequest implements Runnable {
+        private final int account;
+        private final long owner;
+        private final long session;
+        private final org.telegram.tgnet.RequestDelegate done;
+        private final TL_stories.TL_startLive start;
+        private int requestId;
+        private int checkId;
+        private boolean finished;
+
+        LiveStartRequest(int account, TL_stories.TL_startLive start, org.telegram.tgnet.RequestDelegate done) {
+            this.account = account;
+            this.session = InAppNotifications.session(account);
+            this.owner = UserConfig.getInstance(account).getClientUserId();
+            this.start = start;
+            this.done = done;
+        }
+
+        void send() {
+            if (!InAppNotifications.isCurrent(account, owner, session)) {
+                finish(null, null);
+                return;
+            }
+            AndroidUtilities.runOnUIThread(this, 20000);
+            requestId = ConnectionsManager.getInstance(account).sendRequest(start, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                requestId = 0;
+                if (finished) {
+                    if (err == null && res instanceof TLRPC.Updates && InAppNotifications.isCurrent(account, owner, session)) {
+                        MessagesController.getInstance(account).processUpdates((TLRPC.Updates) res, false);
+                    }
+                    return;
+                }
+                finish(res, err);
+            }));
+            if (requestId <= 0) finish(null, null);
+        }
+
+        @Override
+        public void run() {
+            if (finished) return;
+            if (checkId != 0 || !InAppNotifications.isCurrent(account, owner, session)) {
+                finish(null, null);
+                return;
+            }
+            TL_stories.TL_stories_getPeerStories query = new TL_stories.TL_stories_getPeerStories();
+            query.peer = start.peer;
+            AndroidUtilities.runOnUIThread(this, 10000);
+            checkId = ConnectionsManager.getInstance(account).sendRequest(query, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+                if (finished) return;
+                checkId = 0;
+                if (err == null && res instanceof TL_stories.TL_stories_peerStories
+                        && InAppNotifications.isCurrent(account, owner, session)) {
+                    TL_stories.PeerStories stories = ((TL_stories.TL_stories_peerStories) res).stories;
+                    long peer = start.peer instanceof TLRPC.TL_inputPeerSelf ? owner : DialogObject.getPeerDialogId(start.peer);
+                    if (stories != null && peer != 0 && DialogObject.getPeerDialogId(stories.peer) == peer) {
+                        for (TL_stories.StoryItem item : stories.stories) {
+                            if (item != null && item.media instanceof TLRPC.TL_messageMediaVideoStream
+                                    && ((TLRPC.TL_messageMediaVideoStream) item.media).call != null) {
+                                finish(res, null);
+                                return;
+                            }
+                        }
+                    }
+                }
+                finish(null, null);
+            }));
+            if (checkId <= 0) finish(null, null);
+        }
+
+        private void finish(TLObject response, TLRPC.TL_error error) {
+            if (finished) return;
+            finished = true;
+            AndroidUtilities.cancelRunOnUIThread(this);
+            if (requestId > 0) ConnectionsManager.getInstance(account).cancelRequest(requestId, true);
+            if (checkId > 0) ConnectionsManager.getInstance(account).cancelRequest(checkId, true);
+            done.run(response, error);
+        }
+    }
+
     private void startLive() {
+        if (privacySheet != null && privacySheet.busy() && !privacySheet.isDismissed()) return;
         if (privacySheet != null) {
             privacySheet.dismiss();
             privacySheet = null;
         }
-        privacySheet = new StoryPrivacyBottomSheet(activity, 86400, resourcesProvider)
+        privacySheet = new StoryPrivacyBottomSheet(activity, 86400, resourcesProvider, currentAccount)
             .setLive(true)
             .setValue(livePrivacy)
             .setPeer(getLivePeer())
@@ -3362,11 +3469,12 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 livePeerView.set(livePeer = peer);
             })
             .whenSelectedRules((privacy, allowComments, allowScreenshots, keepInProfile, isRtmpStream, sendAs, pricePerComment, whenDone, cancelled) -> {
+                final StoryPrivacyBottomSheet submitting = privacySheet;
+                final long session = InAppNotifications.session(currentAccount);
+                final long owner = UserConfig.getInstance(currentAccount).getClientUserId();
                 PermissionRequest.ensureAllPermissions(R.raw.permission_request_camera, R.string.PermissionNoCameraMicVideo, isRtmpStream ? new String[] {} : new String[] { Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO }, granted -> {
-                    if (!granted) {
-                        if (cancelled != null) {
-                            cancelled.run();
-                        }
+                    if (!granted || submitting == null || submitting != privacySheet || !submitting.beginLive(sendAs, privacy)) {
+                        if (cancelled != null) cancelled.run();
                         return;
                     }
 
@@ -3380,11 +3488,16 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     req2.rtmp_stream = isRtmpStream;
                     req2.messages_enabled = allowComments;
                     req2.send_paid_messages_stars = (long) pricePerComment;
-                    ConnectionsManager.getInstance(currentAccount).sendRequest(req2, (res2, err2) -> AndroidUtilities.runOnUIThread(() -> {
-                        if (res2 instanceof TLRPC.Updates) {
+                    new LiveStartRequest(currentAccount, req2, (res2, err2) -> {
+                        if (!InAppNotifications.isCurrent(currentAccount, owner, session)) {
+                            if (cancelled != null) cancelled.run();
+                            return;
+                        }
+                        if (err2 == null && res2 instanceof TLRPC.Updates) {
                             MessagesController.getInstance(currentAccount).processUpdates((TLRPC.Updates) res2, false);
-                            if (cameraView != null) {
-                                cameraView.destroy(true, null);
+                            if (submitting != privacySheet || !isShown) {
+                                if (cancelled != null) cancelled.run();
+                                return;
                             }
 
                             int storyId = -1;
@@ -3407,17 +3520,22 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                             }
 
                             if (call != null) {
-                                if (LivePlayer.recording != null) {
-                                    LivePlayer.recording.destroy();
-                                    if (LivePlayer.recording != null) {
+                                if (whenDone != null) whenDone.run();
+                                if (cameraView != null) cameraView.destroy(true, null);
+                                final LivePlayer previous = LivePlayer.recording;
+                                if (previous != null) {
+                                    long previousId = previous.getCallId();
+                                    previous.destroy();
+                                    if (LivePlayer.recording == previous) {
                                         LivePlayer.recording = null;
-                                        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.liveStoryUpdated, LivePlayer.recording.getCallId());
+                                        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.liveStoryUpdated, previousId);
                                     }
                                 }
 
                                 final TL_stories.StoryItem finalStoryItem = storyItem;
                                 final TLRPC.InputGroupCall finalCall = call;
                                 AndroidUtilities.runOnUIThread(() -> {
+                                    if (!InAppNotifications.isCurrent(currentAccount, owner, session)) return;
                                     if (!isRtmpStream) {
                                         LivePlayer.recording = LivePlayer.create(getContext(), currentAccount, finalStoryItem, dialogId, finalStoryItem.id, isRtmpStream, finalCall, true, isFrontface);
                                     }
@@ -3434,28 +3552,28 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                                     BaseFragment lastFragment = LaunchActivity.getSafeLastFragment();
                                     finalStoryItem.dialogId = dialogId;
                                     finalStoryItem.justUploaded = true;
-                                    lastFragment.getOrCreateStoryViewer().open(getContext(), finalStoryItem, null);
+                                    if (lastFragment != null) lastFragment.getOrCreateStoryViewer().open(getContext(), finalStoryItem, null);
 
                                     NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.liveStoryUpdated, finalCall.id);
                                 }, 100);
-                            }
-                        } else if (err2 != null) {
-                            if (err2.text.startsWith("STORY_LIVE_ALREADY_")) {
-//                                int storyId = Integer.parseInt(err2.text.substring("STORY_LIVE_ALREADY_".length()));
-                                new AlertDialog.Builder(getContext(), resourcesProvider)
-                                        .setTitle(getString(R.string.LiveStoryAlreadyStreamingTitle))
-                                        .setMessage(getString(R.string.LiveStoryAlreadyStreaming))
-                                        .setPositiveButton(getString(R.string.OK), null)
-                                        .show();
-                            } else if (privacySheet != null) {
-                                BulletinFactory.of(privacySheet.container, resourcesProvider)
-                                        .showForError(err2, true);
-                                if (cancelled != null) {
-                                    cancelled.run();
-                                }
+                                return;
                             }
                         }
-                    }));
+                        if (cancelled != null) cancelled.run();
+                        if (privacySheet != submitting || submitting.isDismissed()) return;
+                        if (res2 instanceof TL_stories.TL_stories_peerStories
+                                || err2 != null && err2.text != null && err2.text.startsWith("STORY_LIVE_ALREADY_")) {
+                            new AlertDialog.Builder(getContext(), resourcesProvider)
+                                    .setTitle(getString(R.string.LiveStoryAlreadyStreamingTitle))
+                                    .setMessage(getString(R.string.LiveStoryAlreadyStreaming))
+                                    .setPositiveButton(getString(R.string.OK), null)
+                                    .show();
+                        } else if (err2 != null && err2.text != null) {
+                            BulletinFactory.of(submitting.container, resourcesProvider).showForError(err2, true);
+                        } else {
+                            BulletinFactory.of(submitting.container, resourcesProvider).createSimpleBulletin(R.raw.error, getString(R.string.ErrorOccurred)).show();
+                        }
+                    }).send();
                 });
             }, false);
         privacySheet.show();
@@ -3535,22 +3653,44 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         return draftSavedHint;
     }
 
+    private static final class UploadSelection {
+        private final long peerId;
+        private final StoryPrivacyBottomSheet.StoryPrivacy audience;
+
+        UploadSelection(StoryEntry entry) {
+            peerId = entry.storyPeerId();
+            audience = !entry.requiresPrivacy() ? null : entry.privacy == null
+                    ? new StoryPrivacyBottomSheet.StoryPrivacy(entry.privacyRules) : entry.privacy.snapshot();
+        }
+
+        boolean matches(StoryEntry entry) {
+            if (entry == null || peerId != entry.storyPeerId() || entry.requiresPrivacy() != (audience != null)) return false;
+            return audience == null || entry.hasValidPrivacy() && audience.matchesRules(entry.privacyRules);
+        }
+    }
+
     private boolean preparingUpload = false;
     private void upload(boolean asStory) {
-        if (preparingUpload) {
-            return;
-        }
+        if (preparingUpload || outputEntry == null) return;
+        final StoryEntry selected = outputEntry;
+        final long session = InAppNotifications.session(currentAccount);
+        final long owner = UserConfig.getInstance(currentAccount).getClientUserId();
+        final UploadSelection selection = asStory ? new UploadSelection(selected) : null;
         preparingUpload = true;
         applyPaintInBackground(() -> {
-            applyPaintMessage();
             preparingUpload = false;
-            uploadInternal(asStory);
+            if (!InAppNotifications.isCurrent(currentAccount, owner, session) || outputEntry != selected) {
+                if (previewView != null) previewView.updatePauseReason(5, false);
+                return;
+            }
+            applyPaintMessage();
+            uploadInternal(asStory, selection);
         });
     }
 
     private boolean switchingStory;
     private void switchTo(int storyIndex) {
-        if (switchingStory) {
+        if (switchingStory || preparingUpload) {
             return;
         }
         storiesSelector.setSelected(storyIndex);
@@ -3586,9 +3726,25 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 //        }, 120);
     }
 
-    private void uploadInternal(boolean asStory) {
+    private boolean validAudienceForUpload(UploadSelection selection) {
+        if (selection == null || !selection.matches(outputEntry)) return false;
+        if (entries == null) return true;
+        if (selectedEntries == null || selectedEntriesOrder == null) return false;
+        for (Integer index : selectedEntriesOrder) {
+            if (index == null || !selectedEntries.contains(index)) continue;
+            if (index < 0 || index >= entries.size() || !selection.matches(entries.get(index))) return false;
+        }
+        return true;
+    }
+
+    private void uploadInternal(boolean asStory, UploadSelection selection) {
         if (outputEntry == null) {
             close(true);
+            return;
+        }
+        if (asStory && !validAudienceForUpload(selection)) {
+            if (previewView != null) previewView.updatePauseReason(5, false);
+            android.widget.Toast.makeText(getContext(), getString(R.string.ErrorOccurred), android.widget.Toast.LENGTH_SHORT).show();
             return;
         }
         destroyPhotoFilterView();
@@ -3842,6 +3998,58 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         setActionBarButtonVisible(flashButton, currentPage == PAGE_CAMERA && !collageListView.isVisible() && flashButtonMode != null && !inCheck(), animated);
     }
 
+    private void cancelPendingPhoto() {
+        if (flashViews != null) flashViews.cancelPhotoFlash();
+        if (!takingPhoto) return;
+        takingPhoto = false;
+        if (qrScanner != null) qrScanner.setPaused(false);
+        if (outputFile != null) {
+            outputFile.delete();
+            outputFile = null;
+        }
+    }
+
+    private void cancelPendingVideoStart() {
+        final File target = pendingVideoStart;
+        pendingVideoStart = null;
+        if (target == null) return;
+        CameraController.getInstance().stopViewRecording(target, true);
+        if (target != outputFile) return;
+        takingVideo = false;
+        stoppingTakingVideo = false;
+        outputFile = null;
+        target.delete();
+        if (qrScanner != null) qrScanner.setPaused(false);
+        if (flashViews != null) flashViews.flashOut();
+        if (recordControl != null) recordControl.stopRecordingLoading(true);
+    }
+
+    private void resetRecordingControls() {
+        if (useDisplayFlashlight()) flashViews.flashOut();
+        takingVideo = false;
+        stoppingTakingVideo = false;
+        if (qrScanner != null) qrScanner.setPaused(false);
+        if (recordControl != null) {
+            recordControl.stopRecording();
+            recordControl.stopRecordingLoading(true);
+        }
+        if (animatedRecording) animateRecording(false, true);
+        if (windowLayoutParams != null) setAwakeLock(false);
+        if (videoTimerView != null) videoTimerView.setRecording(false, true);
+    }
+
+    private void previewRecordedVideo(StoryEntry entry, boolean ready) {
+        if (entry != outputEntry || currentPage != PAGE_CAMERA) return;
+        if (cameraPaused) {
+            videoPreviewOnResume = entry;
+            videoPreviewReady = ready;
+        } else if (ready) {
+            navigateTo(PAGE_PREVIEW, true);
+        } else {
+            navigateToPreviewWithPlayerAwait(() -> previewRecordedVideo(entry, true), 0);
+        }
+    }
+
     private final RecordControl.Delegate recordControlDelegate = new RecordControl.Delegate() {
         @Override
         public boolean canRecordAudio() {
@@ -3850,7 +4058,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
         @Override
         public void onPhotoShoot() {
-            if (takingPhoto || awaitingPlayer || currentPage != PAGE_CAMERA || cameraView == null || !cameraView.isInited()) {
+            if (cameraPaused || takingPhoto || takingVideo || awaitingPlayer || currentPage != PAGE_CAMERA || cameraView == null || !cameraView.isInited()) {
                 return;
             }
             cameraHint.hide();
@@ -3870,10 +4078,12 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             if (cameraView.isFrontface() && frontfaceFlashMode == 1) {
                 checkIsDark();
             }
+            final DualCameraView owner = cameraView;
+            final File target = outputFile;
             if (useDisplayFlashlight()) {
-                flashViews.flash(this::takePicture);
+                flashViews.flash(done -> takePicture(owner, target, done, 0));
             } else {
-                takePicture(null);
+                takePicture(owner, target, null, 0);
             }
         }
 
@@ -3895,11 +4105,17 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
         private static final int STORY_PHOTO_CAPTURE_RETRIES = 3;
 
-        private void takePicture(Utilities.Callback<Runnable> done) {
-            takePicture(done, 0);
+        private boolean photoCaptureActive(DualCameraView owner, File target) {
+            if (!takingPhoto || outputFile != target) return false;
+            if (cameraView != owner || currentPage != PAGE_CAMERA || target == null || !owner.isInited()) {
+                cancelPendingPhoto();
+                return false;
+            }
+            return true;
         }
 
-        private void takePicture(Utilities.Callback<Runnable> done, int retry) {
+        private void takePicture(DualCameraView owner, File target, Utilities.Callback<Runnable> done, int retry) {
+            if (!photoCaptureActive(owner, target)) return;
             boolean savedFromTextureView = false;
             if (retry == 0 && !useDisplayFlashlight()) {
                 cameraView.startTakePictureAnimation(true);
@@ -3912,12 +4128,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     .canTakePicture();
             final boolean requiresTextureCapture = cameraView.isDual()
                     || collageLayoutView.hasLayout() || cameraXWithoutImageCapture;
-            // CameraX concurrent mode intentionally binds Preview only: most
-            // devices cannot sustain two Preview streams plus ImageCapture.
-            // Therefore every dual photo must come from Telegram's composed GL
-            // surface, regardless of the persisted flash mode. The old
-            // FLASH_MODE_OFF condition sent AUTO/ON through a null
-            // ImageCapture use case, so pressing the story shutter did nothing.
             if (requiresTextureCapture) {
                 savedFromTextureView = saveStoryCameraTexture(outputFile);
                 if (savedFromTextureView && !collageLayoutView.hasLayout()) {
@@ -3925,7 +4135,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 }
             }
             if (requiresTextureCapture && !savedFromTextureView) {
-                retryStoryPhotoCapture(done, retry);
+                retryStoryPhotoCapture(owner, target, done, retry);
                 return;
             }
             if (!savedFromTextureView) {
@@ -3933,8 +4143,10 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     qrScanner.setPaused(true);
                 }
                 final boolean[] captureCallbackInvoked = new boolean[1];
-                boolean captureStarted = CameraController.getInstance().takePicture(outputFile, true, photoSession, (orientation) -> {
+                boolean captureStarted = CameraController.getInstance().takePicture(target, true, photoSession, (orientation) -> {
+                    if (captureCallbackInvoked[0]) return;
                     captureCallbackInvoked[0] = true;
+                    if (!photoCaptureActive(owner, target)) return;
                     if (useDisplayFlashlight()) {
                         try {
                             windowView.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
@@ -3978,14 +4190,8 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                             ? AndroidUtilities.getImageOrientationOrNull(outputFile) : null;
                     int rotate;
                     if (cameraXTextureFallback) {
-                        // TextureView already has the exact portrait transform
-                        // and front-camera mirroring shown to the user.
                         rotate = 0;
                     } else if (cameraXOrientation != null) {
-                        // CameraX may rotate the JPEG pixels, write EXIF, or do
-                        // both depending on the HAL. Its saved EXIF value is the
-                        // authoritative correction. Width/height heuristics here
-                        // used to apply a second quarter-turn on some devices.
                         rotate = cameraXOrientation.first;
                     } else {
                         rotate = orientation == -1 ? 0 : 90;
@@ -4041,9 +4247,8 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                         }
                     }
                 });
-                takingPhoto = captureStarted;
-                if (!captureStarted && !captureCallbackInvoked[0]) {
-                    retryStoryPhotoCapture(done, retry);
+                if (!captureStarted && !captureCallbackInvoked[0] && photoCaptureActive(owner, target)) {
+                    retryStoryPhotoCapture(owner, target, done, retry);
                 }
             } else {
                 takingPhoto = false;
@@ -4085,12 +4290,10 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             }
         }
 
-        private void retryStoryPhotoCapture(Utilities.Callback<Runnable> done, int retry) {
-            if (retry < STORY_PHOTO_CAPTURE_RETRIES
-                    && currentPage == PAGE_CAMERA && cameraView != null) {
-                takingPhoto = true;
+        private void retryStoryPhotoCapture(DualCameraView owner, File target, Utilities.Callback<Runnable> done, int retry) {
+            if (retry < STORY_PHOTO_CAPTURE_RETRIES) {
                 AndroidUtilities.runOnUIThread(
-                        () -> takePicture(done, retry + 1), 48);
+                        () -> takePicture(owner, target, done, retry + 1), 48);
                 return;
             }
             takingPhoto = false;
@@ -4115,9 +4318,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     || Math.min(entry.width, entry.height) < 1440) {
                 return;
             }
-            // Keep Telegram's renderer within a safe QHD ceiling while making
-            // the explicit 2K option real for CameraX photos. The source JPEG
-            // may still be UHD, which gives the QHD result a cleaner downscale.
             int shortSide = Math.min(1440, configuredShortSide);
             int longSide = Math.round(shortSide * 16f / 9f);
             if ((longSide & 1) != 0) {
@@ -4151,7 +4351,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
         @Override
         public void onVideoRecordStart(boolean byLongPress, Runnable whenStarted) {
-            if (takingVideo || stoppingTakingVideo || awaitingPlayer || currentPage != PAGE_CAMERA || cameraView == null || cameraView.getCameraSession() == null) {
+            if (cameraPaused || takingPhoto || takingVideo || stoppingTakingVideo || awaitingPlayer || currentPage != PAGE_CAMERA || cameraView == null || cameraView.getCameraSession() == null) {
                 return;
             }
             if (dualHint != null) {
@@ -4177,10 +4377,12 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             if (cameraView.isFrontface() && frontfaceFlashMode == 1) {
                 checkIsDark();
             }
+            final DualCameraView owner = cameraView;
+            final File target = pendingVideoStart = outputFile;
             if (useDisplayFlashlight()) {
-                flashViews.flashIn(() -> startRecording(byLongPress, whenStarted));
+                flashViews.flashIn(() -> startRecording(owner, target, byLongPress, whenStarted));
             } else {
-                startRecording(byLongPress, whenStarted);
+                startRecording(owner, target, byLongPress, whenStarted);
             }
         }
 
@@ -4189,39 +4391,21 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             return 3 * TimelineView.MAX_SELECT_DURATION;
         }
 
-        private void startRecording(boolean byLongPress, Runnable whenStarted) {
-            if (cameraView == null) {
+        private void startRecording(DualCameraView recordingOwner, File recordingFile, boolean byLongPress, Runnable whenStarted) {
+            if (pendingVideoStart != recordingFile || outputFile != recordingFile) return;
+            if (cameraView != recordingOwner || !takingVideo || stoppingTakingVideo || currentPage != PAGE_CAMERA) {
+                cancelPendingVideoStart();
                 return;
             }
-            final File recordingFile = outputFile;
             CameraController.getInstance().recordVideo(cameraView.getCameraSessionObject(), outputFile, false, (thumbPath, duration) -> {
                 if (outputFile != recordingFile) {
                     return;
                 }
-                if (recordControl != null) {
-                    recordControl.stopRecordingLoading(true);
-                }
-                if (useDisplayFlashlight()) {
-                    flashViews.flashOut();
-                }
-                if (outputFile == null || cameraView == null) {
-                    return;
-                }
-
-                takingVideo = false;
-                stoppingTakingVideo = false;
-                if (qrScanner != null) {
-                    qrScanner.setPaused(false);
-                }
+                outputFile = recordingOwner.resolveRecordingFile(recordingFile);
+                if (takingVideo || stoppingTakingVideo) resetRecordingControls();
+                if (outputFile == null) return;
 
                 if (duration <= 800) {
-
-                    animateRecording(false, true);
-                    setAwakeLock(false);
-                    videoTimerView.setRecording(false, true);
-                    if (recordControl != null) {
-                        recordControl.stopRecordingLoading(true);
-                    }
                     try {
                         outputFile.delete();
                         outputFile = null;
@@ -4244,12 +4428,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 entry.botId = botId;
                 entry.botLang = botLang;
                 entry.setupMultipleStoriesSelector();
-                animateRecording(false, true);
-                setAwakeLock(false);
-                videoTimerView.setRecording(false, true);
-                if (recordControl != null) {
-                    recordControl.stopRecordingLoading(true);
-                }
                 if (collageLayoutView.hasLayout()) {
                     outputFile = null;
                     entry.videoVolume = 1.0f;
@@ -4257,7 +4435,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                         outputEntry = StoryEntry.asCollage(collageLayoutView.getLayout(), collageLayoutView.getContent());
                         StoryPrivacySelector.applySaved(currentAccount, outputEntry);
                         fromGallery = false;
-                        int width = cameraView.getVideoWidth(), height = cameraView.getVideoHeight();
+                        int width = recordingOwner.getVideoWidth(), height = recordingOwner.getVideoHeight();
                         if (width > 0 && height > 0) {
                             outputEntry.width = width;
                             outputEntry.height = height;
@@ -4269,21 +4447,23 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                     outputEntry = entry;
                     StoryPrivacySelector.applySaved(currentAccount, outputEntry);
                     fromGallery = false;
-                    int width = cameraView.getVideoWidth(), height = cameraView.getVideoHeight();
+                    int width = recordingOwner.getVideoWidth(), height = recordingOwner.getVideoHeight();
                     if (width > 0 && height > 0) {
                         outputEntry.width = width;
                         outputEntry.height = height;
                         outputEntry.setupMatrix();
                     }
-                    navigateToPreviewWithPlayerAwait(() -> {
-                        navigateTo(PAGE_PREVIEW, true);
-                    }, 0);
+                    previewRecordedVideo(entry, false);
                 }
             }, () /* onVideoStart */ -> {
-                if (outputFile != recordingFile || !takingVideo || stoppingTakingVideo) {
+                if (pendingVideoStart != recordingFile || outputFile != recordingFile) return;
+                if (cameraView != recordingOwner || !takingVideo || stoppingTakingVideo || currentPage != PAGE_CAMERA) {
+                    cancelPendingVideoStart();
                     return;
                 }
+                pendingVideoStart = null;
                 whenStarted.run();
+                if (!takingVideo || cameraView != recordingOwner || outputFile != recordingFile) return;
 
                 hintTextView.setText(getString(byLongPress ? R.string.StoryHintSwipeToZoom : R.string.StoryHintPinchToZoom), false);
                 animateRecording(true, true);
@@ -4296,6 +4476,7 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 if (outputFile != recordingFile) {
                     return;
                 }
+                pendingVideoStart = null;
                 outputFile = null;
                 if (recordingFile != null) {
                     recordingFile.delete();
@@ -4344,8 +4525,15 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             if (stoppingTakingVideo || !takingVideo) {
                 return;
             }
+            if (pendingVideoStart != null) {
+                cancelPendingVideoStart();
+                return;
+            }
             stoppingTakingVideo = true;
+            final File target = outputFile;
+            final DualCameraView owner = cameraView;
             AndroidUtilities.runOnUIThread(() -> {
+                if (owner != cameraView || outputFile != target) return;
                 if (qrScanner != null) {
                     qrScanner.setPaused(false);
                 }
@@ -4660,6 +4848,16 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
     private Runnable afterPlayerAwait;
     private boolean previewAlreadySet;
+
+    private void cancelPlayerAwait() {
+        if (afterPlayerAwait != null) {
+            AndroidUtilities.cancelRunOnUIThread(afterPlayerAwait);
+            afterPlayerAwait = null;
+        }
+        awaitingPlayer = false;
+        previewAlreadySet = false;
+    }
+
     public void navigateToPreviewWithPlayerAwait(Runnable open, long seekTo) {
         navigateToPreviewWithPlayerAwait(open, seekTo, 800);
     }
@@ -4667,23 +4865,30 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         if (awaitingPlayer || outputEntry == null) {
             return;
         }
-        if (afterPlayerAwait != null) {
-            AndroidUtilities.cancelRunOnUIThread(afterPlayerAwait);
-        }
+        final StoryEntry entry = outputEntry;
         previewAlreadySet = true;
         awaitingPlayer = true;
-        afterPlayerAwait = () -> {
-            animateGalleryListView(false);
-            AndroidUtilities.cancelRunOnUIThread(afterPlayerAwait);
-            afterPlayerAwait = null;
-            awaitingPlayer = false;
-            open.run();
+        final Runnable ready = new Runnable() {
+            @Override
+            public void run() {
+                if (afterPlayerAwait != this) return;
+                AndroidUtilities.cancelRunOnUIThread(this);
+                afterPlayerAwait = null;
+                awaitingPlayer = false;
+                if (outputEntry != entry) {
+                    previewAlreadySet = false;
+                    return;
+                }
+                animateGalleryListView(false);
+                open.run();
+            }
         };
+        afterPlayerAwait = ready;
         previewView.setAlpha(0f);
         previewView.setVisibility(View.VISIBLE);
-        previewView.set(outputEntry, afterPlayerAwait, seekTo);
-        previewView.setupAudio(outputEntry, false);
-        AndroidUtilities.runOnUIThread(afterPlayerAwait, ms);
+        previewView.set(entry, ready, seekTo);
+        if (outputEntry == entry) previewView.setupAudio(entry, false);
+        if (afterPlayerAwait == ready) AndroidUtilities.runOnUIThread(ready, ms);
     }
 
     private AnimatorSet pageAnimator;
@@ -5056,7 +5261,8 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             fromGallery = true;
             for (int i = 0; i < entries.size(); ++i) {
                 MediaController.PhotoEntry photoEntry = entries.get(i);
-                StoryEntry storyEntry = StoryEntry.fromPhotoEntry(photoEntry);
+            StoryEntry storyEntry = StoryEntry.fromPhotoEntry(photoEntry);
+                StoryPrivacySelector.applySaved(currentAccount, storyEntry);
                 storyEntry.blurredVideoThumb = bitmaps.get(i);
                 storyEntry.botId = botId;
                 storyEntry.botLang = botLang;
@@ -5575,6 +5781,19 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
             return;
         }
 
+        if (animated && currentEditMode == EDIT_MODE_FILTER && editMode != EDIT_MODE_FILTER
+                && photoFilterView != null && outputEntry != null) {
+            applyFilter(() -> {
+                if (currentEditMode != EDIT_MODE_FILTER) return;
+                if (!outputEntry.isVideo && previewView != null) previewView.set(outputEntry);
+                performEditModeSwitch(editMode, true);
+            }, null);
+            return;
+        }
+        performEditModeSwitch(editMode, animated);
+    }
+
+    private void performEditModeSwitch(int editMode, boolean animated) {
         final int oldEditMode = currentEditMode;
         currentEditMode = editMode;
 
@@ -6237,9 +6456,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         captionEdit.keyboardNotifier.ignore(toMode != EDIT_MODE_NONE);
 //        privacySelectorHint.hide();
         Bulletin.hideVisible();
-        if (photoFilterView != null && fromMode == EDIT_MODE_FILTER) {
-            applyFilter(null);
-        }
         if (photoFilterEnhanceView != null) {
             photoFilterEnhanceView.setAllowTouch(false);
         }
@@ -6925,18 +7141,35 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         }
     }
 
-    private void applyFilter(Runnable whenDone) {
-        if (photoFilterView == null || outputEntry == null) {
-            if (whenDone != null) {
-                whenDone.run();
-            }
+    private void applyFilter(Runnable whenDone, Runnable onFailure) {
+        final StoryEntry entry = outputEntry;
+        final PhotoFilterView editor = photoFilterView;
+        if (editor == null || entry == null) {
+            whenDone.run();
             return;
         }
-        outputEntry.editedMedia |= photoFilterView.hasChanges();
-        outputEntry.updateFilter(photoFilterView, whenDone);
-        if (whenDone == null && !outputEntry.isVideo && previewView != null) {
-            previewView.set(outputEntry);
+        if (savingFilter == entry) {
+            if (onFailure != null) onFailure.run();
+            return;
         }
+        if (savingFilter != null) savingFilter.cancelFilterUpdate();
+        savingFilter = entry;
+        final boolean changed = editor.hasChanges();
+        entry.updateFilter(editor, () -> {
+            if (savingFilter != entry) return;
+            savingFilter = null;
+            if (outputEntry != entry || photoFilterView != editor || !isShown || activity == null
+                    || activity.isFinishing() || activity.isDestroyed()) return;
+            entry.editedMedia |= changed;
+            whenDone.run();
+        }, () -> {
+            if (savingFilter != entry) return;
+            savingFilter = null;
+            if (outputEntry != entry || photoFilterView != editor || !isShown || activity == null
+                    || activity.isFinishing() || activity.isDestroyed()) return;
+            if (onFailure != null) onFailure.run();
+            android.widget.Toast.makeText(getContext(), getString(R.string.ErrorOccurred), android.widget.Toast.LENGTH_SHORT).show();
+        });
     }
 
 //    private Matrix photoFilterStartMatrix, photoFilterEndMatrix;
@@ -7035,6 +7268,11 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
     }
 
     private void destroyPhotoFilterView() {
+        if (savingFilter != null) {
+            savingFilter.cancelFilterUpdate();
+            if (downloadButton != null) downloadButton.cancelPreparation(savingFilter);
+            savingFilter = null;
+        }
         if (photoFilterView == null) {
             return;
         }
@@ -7070,8 +7308,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         if (cameraView != null || getContext() == null) {
             return;
         }
-        // Keep story capture on Telegram's screen/sensor aspect policy instead
-        // of inheriting the attachment camera's user-selected 1:1/4:3 mode.
         cameraView = new DualCameraView(getContext(), getCameraFace(), false, true) {
             @Override
             public void onEntityDraggedTop(boolean value) {
@@ -7251,38 +7487,45 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
     }
 
     private void saveLastCameraBitmap(Runnable whenDone) {
-        if (cameraView == null || cameraView.getTextureView() == null) {
-            return;
-        }
         try {
-            TextureView textureView = cameraView.getTextureView();
-            final Bitmap bitmap = textureView.getBitmap();
-            Utilities.themeQueue.postRunnable(() -> {
-                try {
-                    if (bitmap != null) {
-                        Bitmap newBitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), cameraView.getMatrix(), true);
-                        bitmap.recycle();
-                        Bitmap bitmap2 = newBitmap;
-                        Bitmap lastBitmap = Bitmap.createScaledBitmap(bitmap2, 80, (int) (bitmap2.getHeight() / (bitmap2.getWidth() / 80.0f)), true);
-                        if (lastBitmap != null) {
-                            if (lastBitmap != bitmap2) {
-                                bitmap2.recycle();
-                            }
-                            Utilities.blurBitmap(lastBitmap, 7);
-                            File file = new File(ApplicationLoader.getFilesDirFixed(), "cthumb.jpg");
-                            FileOutputStream stream = new FileOutputStream(file);
-                            lastBitmap.compress(Bitmap.CompressFormat.JPEG, 87, stream);
-                            lastBitmap.recycle();
-                            stream.close();
-                        }
-                    }
-                } catch (Throwable ignore) {
-
-                } finally {
-                    AndroidUtilities.runOnUIThread(whenDone);
+            TextureView texture = cameraView == null ? null : cameraView.getTextureView();
+            if (texture != null) {
+                final Matrix matrix = new Matrix(cameraView.getMatrix());
+                int width = texture.getWidth(), height = texture.getHeight();
+                final Bitmap bitmap = width > 160 && height > 0
+                        ? texture.getBitmap(160, Math.max(1, Math.round(160f * height / width)))
+                        : texture.getBitmap();
+                if (bitmap != null) {
+                    if (Utilities.themeQueue.postRunnable(() -> saveCameraThumb(bitmap, matrix, whenDone))) return;
+                    bitmap.recycle();
                 }
-            });
-        } catch (Throwable ignore) {}
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            FileLog.e(e);
+        }
+        whenDone.run();
+    }
+
+    private static void saveCameraThumb(Bitmap bitmap, Matrix matrix, Runnable whenDone) {
+        Bitmap rotated = null;
+        Bitmap thumbnail = null;
+        try {
+            rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            int height = Math.max(1, Math.round(80f * rotated.getHeight() / rotated.getWidth()));
+            thumbnail = Bitmap.createScaledBitmap(rotated, 80, height, true);
+            Utilities.blurBitmap(thumbnail, 7);
+            File file = new File(ApplicationLoader.getFilesDirFixed(), "cthumb.jpg");
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                thumbnail.compress(Bitmap.CompressFormat.JPEG, 87, stream);
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            FileLog.e(e);
+        } finally {
+            if (thumbnail != null && thumbnail != rotated) thumbnail.recycle();
+            if (rotated != null && rotated != bitmap) rotated.recycle();
+            bitmap.recycle();
+            AndroidUtilities.runOnUIThread(whenDone);
+        }
     }
 
     private void showDismissEntry() {
@@ -7296,22 +7539,23 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
                 }
                 outputEntry.captionEntitiesAllowed = MessagesController.getInstance(currentAccount).storyEntitiesAllowed();
                 showSavedDraftHint = !outputEntry.isDraft;
-                applyFilter(null);
-                applyPaint();
-                applyPaintMessage();
-                destroyPhotoFilterView();
-                StoryEntry storyEntry = outputEntry;
-                storyEntry.destroy(true);
-                storyEntry.caption = captionEdit.getText();
-                outputEntry = null;
-                prepareThumb(storyEntry, true);
-                DraftsController drafts = MessagesController.getInstance(currentAccount).getStoriesController().getDraftsController();
-                if (storyEntry.isDraft) {
-                    drafts.edit(storyEntry);
-                } else {
-                    drafts.append(storyEntry);
-                }
-                navigateTo(PAGE_CAMERA, true);
+                applyFilter(() -> {
+                    applyPaint();
+                    applyPaintMessage();
+                    destroyPhotoFilterView();
+                    StoryEntry storyEntry = outputEntry;
+                    storyEntry.destroy(true);
+                    storyEntry.caption = captionEdit.getText();
+                    outputEntry = null;
+                    prepareThumb(storyEntry, true);
+                    DraftsController drafts = MessagesController.getInstance(currentAccount).getStoriesController().getDraftsController();
+                    if (storyEntry.isDraft) {
+                        drafts.edit(storyEntry);
+                    } else {
+                        drafts.append(storyEntry);
+                    }
+                    navigateTo(PAGE_CAMERA, true);
+                }, null);
             });
         }
         builder.setPositiveButton(outputEntry != null && outputEntry.isDraft && !outputEntry.isEdit ? getString(R.string.StoryDeleteDraft) : getString(R.string.Discard), (dialogInterface, i) -> {
@@ -7335,7 +7579,20 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         }
     }
 
+    private DualCameraView cameraClosingForThumb;
+
+    private void releaseCameraView(DualCameraView owner) {
+        owner.destroy(true, null);
+        AndroidUtilities.removeFromParent(owner);
+        if (cameraView == owner) {
+            cameraView = null;
+            if (collageLayoutView != null) collageLayoutView.setCameraView(null);
+        }
+    }
+
     private void destroyCameraView(boolean waitForThumb) {
+        cancelPendingPhoto();
+        cancelPendingVideoStart();
         if (qrScanner != null) {
             qrScanner.destroy();
             qrScanner = null;
@@ -7346,29 +7603,39 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         if (qrLinkView != null) {
             qrLinkView.setBlurRenderNode(null, null);
         }
-        if (cameraView != null) {
-            if (waitForThumb) {
-                saveLastCameraBitmap(() -> {
+        final DualCameraView owner = cameraView;
+        if (cameraClosingForThumb != null && cameraClosingForThumb != owner) {
+            DualCameraView previous = cameraClosingForThumb;
+            cameraClosingForThumb = null;
+            releaseCameraView(previous);
+        }
+        if (owner == null) return;
+        if (cameraClosingForThumb == owner) {
+            if (!waitForThumb) {
+                cameraClosingForThumb = null;
+                releaseCameraView(owner);
+            }
+            return;
+        }
+        if (waitForThumb) {
+            cameraClosingForThumb = owner;
+            saveLastCameraBitmap(() -> {
+                if (cameraClosingForThumb != owner) return;
+                cameraClosingForThumb = null;
+                releaseCameraView(owner);
+                if (cameraView == null && collageLayoutView != null) {
                     collageLayoutView.setCameraThumb(getCameraThumb());
-                    if (cameraView != null) {
-                        cameraView.destroy(true, null);
-                        AndroidUtilities.removeFromParent(cameraView);
-                        if (collageLayoutView != null) {
-                            collageLayoutView.setCameraView(null);
-                        }
-                        cameraView = null;
+                }
+            });
+        } else {
+            try {
+                saveLastCameraBitmap(() -> {
+                    if ((cameraView == null || cameraView == owner) && collageLayoutView != null) {
+                        collageLayoutView.setCameraThumb(getCameraThumb());
                     }
                 });
-            } else {
-                saveLastCameraBitmap(() -> {
-                    collageLayoutView.setCameraThumb(getCameraThumb());
-                });
-                cameraView.destroy(true, null);
-                AndroidUtilities.removeFromParent(cameraView);
-                if (collageLayoutView != null) {
-                    collageLayoutView.setCameraView(null);
-                }
-                cameraView = null;
+            } finally {
+                releaseCameraView(owner);
             }
         }
     }
@@ -7467,7 +7734,14 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
 
     private Runnable whenOpenDone;
     private void onResumeInternal() {
-        if (currentPage == PAGE_CAMERA) {
+        cameraPaused = false;
+        if (videoPreviewOnResume != null) {
+            StoryEntry entry = videoPreviewOnResume;
+            videoPreviewOnResume = null;
+            previewRecordedVideo(entry, videoPreviewReady);
+            videoPreviewReady = false;
+        }
+        if (currentPage == PAGE_CAMERA && !awaitingPlayer) {
 //            requestedCameraPermission = false;
             if (openCloseAnimator != null && openCloseAnimator.isRunning()) {
                 whenOpenDone = () -> requestCameraPermission(false);
@@ -7500,6 +7774,11 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
         }
     }
     private void onPauseInternal() {
+        cameraPaused = true;
+        if (takingVideo && pendingVideoStart == null) {
+            CameraController.getInstance().stopViewRecording(outputFile, false);
+            resetRecordingControls();
+        }
         destroyCameraView(false);
         if (captionEdit != null) {
             captionEdit.onPause();
@@ -7597,7 +7876,6 @@ public class StoryRecorder implements NotificationCenter.NotificationCenterDeleg
     }
 
     private boolean getCameraFace() {
-        // NimarkoGram: optionally force the rear camera on first launch.
         if (app.nimarkogram.messenger.AppConfig.rearCam) {
             return false;
         }

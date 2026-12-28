@@ -1,3 +1,5 @@
+# Modifications Copyright (C) 2026 Ettacent
+
 import os
 import traceback
 from typing import List, Optional
@@ -106,13 +108,31 @@ import uuid as _uuid
 
 @dataclass
 class FileInfo:
-    path: str
+    path: Optional[str] = None
     name: Optional[str] = None
     size: int = 0
     extension: Optional[str] = None
     extra: dict = field(default_factory=dict)
 
+    ext: Optional[str] = None
+    on_click: object = None
+    whitelist_places: list = field(default_factory=list)
+    blacklist_places: list = field(default_factory=list)
+    get_icon: object = None
+
     def __post_init__(self):
+        if callable(self.name) and self.ext is None and self.on_click is None:
+            self.ext, self.on_click = self.path, self.name
+            self.path = self.name = None
+        if self.ext is not None or self.on_click is not None:
+            self.ext = self.ext or self.path
+            if not isinstance(self.ext, str) or not self.ext.strip().lstrip('.') or not callable(self.on_click):
+                raise ValueError('File hooks require an extension and a callback')
+            if self.whitelist_places and self.blacklist_places:
+                raise ValueError('Use one place filter at a time')
+            if self.get_icon is not None and not SUPPORT_ICONS:
+                raise ValueError('Custom file icons are unavailable')
+            return
         try:
             if self.path and self.name is None:
                 self.name = os.path.basename(self.path)
@@ -145,10 +165,6 @@ class SecretInvalid(Exception):
     pass
 
 class staticproperty:
-    """Descriptor for a read-only static property (exteraGram-compat).
-    Allows ``FilesController.Place`` style class-level computed attributes
-    without binding ``self``/``cls``."""
-
     def __init__(self, fget):
         self.fget = fget
 
@@ -158,11 +174,24 @@ class staticproperty:
 import enum as _enum
 
 class Place(_enum.Enum):
-    """Where a registered file hook's open action is surfaced.
-    Mirrors exteraGram's ``file_utils.FilesController.Place``."""
     DEFAULT = 'default'
     DOCUMENT = 'document'
     SHARED_FILES = 'shared_files'
+    UNKNOWN = 1
+    ChatActivity = 2
+    FilteredSearchView = 3
+    SharedMediaLayout = 4
+    SearchDownloadsContainer = 5
+    ChannelAdminLogActivity = 6
+
+@dataclass
+class OnClickArgs:
+    place: Place
+    file: File
+    file_name: str
+    message: object
+    activity: object
+    parent_fragment: object = None
 
 SUPPORT_ICONS = []
 
@@ -178,7 +207,46 @@ class _FilesController:
         self._by_ext = {}      
         self._lock = __import__('threading').RLock()
 
-    def register(self, plugin_id, extensions, on_click, name=None, icon=None, place=None, secret=None):
+    def register_info(self, info, plugin_id=None):
+        if not isinstance(info, FileInfo) or not callable(info.on_click):
+            raise TypeError('Expected a file handler')
+        owner = capture_callback_owner(info.on_click)
+        if owner is None:
+            return None
+        if plugin_id is None:
+            plugin_id = str(owner.getPluginId())
+        if str(owner.getPluginId()) != plugin_id:
+            return None
+        secret = _uuid.uuid4().hex
+        whitelist, blacklist = tuple(info.whitelist_places), tuple(info.blacklist_places)
+        callback = info.on_click
+
+        def open_file(fi):
+            extra = fi.extra
+            place = extra.get('place', Place.UNKNOWN)
+            if (whitelist and place not in whitelist) or place in blacklist:
+                return False
+            file = extra.get('file')
+            if file is None and fi.path:
+                file = File(fi.path)
+            callback(OnClickArgs(place, file, fi.name or '', extra.get('message'),
+                                 extra.get('activity'), extra.get('parent_fragment')))
+            return True
+
+        handle = self.register(plugin_id, info.ext, open_file, secret=secret, exclusive=True, owner=owner)
+        return secret if handle is not None else None
+
+    def unregister_info(self, extension, secret):
+        with self._lock:
+            record = self.get_handler_for_extension(extension)
+            if record is None:
+                raise ExtensionNotRegistered(extension)
+            if not record.get('exclusive') or not secret or record['secret'] != secret:
+                raise SecretInvalid('Invalid file handler key')
+            self.unregister(self._by_ext[_normalize_ext(extension)])
+
+    def register(self, plugin_id, extensions, on_click, name=None, icon=None, place=None, secret=None,
+                 *, exclusive=False, owner=None):
         if on_click is None:
             return None
         plugin_id = str(plugin_id)
@@ -201,13 +269,15 @@ class _FilesController:
             with self._lock:
                 for e in exts:
                     existing = self._by_ext.get(e)
-                    if existing is not None and self._by_id.get(existing, {}).get('plugin_id') != plugin_id:
+                    if existing is not None and (exclusive or self._by_id[existing].get('exclusive') or
+                                                 self._by_id[existing]['plugin_id'] != plugin_id):
                         raise ExtensionAlreadyRegistered(
                             f"Handler for extension '{e}' is already registered.")
                 self._by_id[handler_id] = {
                     'plugin_id': plugin_id, 'extensions': exts, 'on_click': on_click,
                     'name': name, 'icon': icon, 'place': place, 'secret': secret,
-                    'runtime_token': capture_callback_owner(on_click),
+                    'runtime_token': owner if owner is not None else capture_callback_owner(on_click),
+                    'exclusive': exclusive,
                 }
                 for e in exts:
                     self._by_ext[e] = handler_id
@@ -240,7 +310,6 @@ class _FilesController:
                     self._by_ext.pop(e, None)
 
     def remove_by_plugin(self, plugin_id, runtime_token=None):
-        """Remove one generation, or only legacy tokenless records for None."""
         with self._lock:
             for hid in [
                     k for k, v in self._by_id.items()
@@ -258,9 +327,6 @@ class _FilesController:
             return self._by_id.get(hid) if hid else None
 
     def dispatch_open(self, file_info) -> bool:
-        """Invoke the on_click for the handler matching file_info's extension.
-        Returns True if a handler consumed the open. Callable from the file-open
-        path (Java or Python). ``file_info`` may be a FileInfo or a path string."""
         if isinstance(file_info, str):
             fi = FileInfo(path=file_info, name=os.path.basename(file_info),
                           extension=_normalize_ext(os.path.splitext(file_info)[1]))
@@ -284,13 +350,12 @@ class _FilesController:
             return False
 
 class FilesController:
-    """Public facade mirroring exteraGram's ``file_utils.FilesController``."""
-
     FileHandlerHandle = _FileHandlerHandle
     ExtensionAlreadyRegistered = ExtensionAlreadyRegistered
     ExtensionNotRegistered = ExtensionNotRegistered
     SecretInvalid = SecretInvalid
     FileInfo = FileInfo
+    OnClickArgs = OnClickArgs
     Place = Place
     SUPPORT_ICONS = SUPPORT_ICONS
 
@@ -299,27 +364,27 @@ class FilesController:
         return _FILES_INSTANCE
 
     @staticmethod
-    def register(plugin_id, extensions, on_click, name=None, icon=None, place=None, secret=None):
+    def register(plugin_id=None, extensions=None, on_click=None, name=None, icon=None, place=None, secret=None, *, file_info=None):
+        if file_info is not None or isinstance(plugin_id, FileInfo):
+            return _FILES_INSTANCE.register_info(file_info if file_info is not None else plugin_id)
         return _FILES_INSTANCE.register(plugin_id, extensions, on_click,
                                         name=name, icon=icon, place=place, secret=secret)
 
     @staticmethod
-    def unregister(handle_or_id):
+    def unregister(handle_or_id=None, secret=None, *, ext=None):
+        if secret is not None or ext is not None:
+            return _FILES_INSTANCE.unregister_info(ext if ext is not None else handle_or_id, secret)
         return _FILES_INSTANCE.unregister(handle_or_id)
 
 _FILES_INSTANCE = _FilesController()
 
 def _remove_file_hooks_for_plugin(plugin_id, runtime_token=None):
-    """Called from Java PluginsController.cleanupPlugin on disable/unload."""
     try:
         _FILES_INSTANCE.remove_by_plugin(plugin_id, runtime_token)
     except Exception:
         pass
 
-def _dispatch_open_from_java(path, name=None, mime=None):
-    """Called from Java AndroidUtilities.openForView when a chat file is opened.
-    Returns True if a registered file hook consumed the open. Fast no-op when no
-    file hooks are registered."""
+def _dispatch_open_from_java(path, name=None, mime=None, file=None, message=None, activity=None, owner=None):
     try:
         if not _FILES_INSTANCE._by_ext:
             return False
@@ -331,10 +396,22 @@ def _dispatch_open_from_java(path, name=None, mime=None):
                 size = os.path.getsize(path)
         except Exception:
             pass
+        place = Place.UNKNOWN
+        if owner is not None:
+            try:
+                cls = owner.getClass()
+                while cls is not None:
+                    place = Place.__members__.get(str(cls.getSimpleName()), Place.UNKNOWN)
+                    if place is not Place.UNKNOWN:
+                        break
+                    cls = cls.getSuperclass()
+            except Exception:
+                pass
         fi = FileInfo(
             path=path, name=fname, size=size,
             extension=_normalize_ext(os.path.splitext(fname or path)[1]),
-            extra={'mime': str(mime) if mime else None},
+            extra={'mime': str(mime) if mime else None, 'place': place, 'file': file,
+                   'message': message, 'activity': activity, 'parent_fragment': owner},
         )
         return _FILES_INSTANCE.dispatch_open(fi)
     except Exception:

@@ -167,6 +167,8 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
             new Class[]{Context.class, AttributeSet.class, int.class, int.class};
 
     private final RecyclerViewDataObserver mObserver = new RecyclerViewDataObserver();
+    private Runnable mPrefetchRecovery;
+    private boolean mRecoverPrefetchOnExit;
 
     public final Recycler mRecycler = new Recycler();
 
@@ -868,6 +870,7 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
 
     private void setAdapterInternal(@Nullable Adapter adapter, boolean compatibleWithPrevious,
             boolean removeAndRecycleViews) {
+        cancelPrefetchRecovery();
         if (mAdapter != null) {
             mAdapter.unregisterAdapterDataObserver(mObserver);
             mAdapter.onDetachedFromRecyclerView(this);
@@ -1631,11 +1634,37 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
         return mMaxFlingVelocity;
     }
 
-    private boolean isGlowDisabled() {
+    public boolean isGlowDisabled() {
         return glowColor != null && glowColor == 0;
     }
+
+    protected boolean allowsEdgeEffect(float overscrollX, float overscrollY) {
+        return true;
+    }
+
+    public final float getBottomStretchDistance() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || getOverScrollMode() == OVER_SCROLL_NEVER
+                || isGlowDisabled() || mBottomGlow == null || mBottomGlow.isFinished()) return 0f;
+        return mBottomGlow.getDistance();
+    }
+
+    protected void finishVerticalEdgeEffects() {
+        finishTopEdgeEffect();
+        if (mBottomGlow != null && !mBottomGlow.isFinished()) {
+            mBottomGlow.finish();
+            invalidate();
+        }
+    }
+
+    protected void finishTopEdgeEffect() {
+        if (mTopGlow != null && !mTopGlow.isFinished()) {
+            mTopGlow.finish();
+            invalidate();
+        }
+    }
+
     private void pullGlows(float x, float overscrollX, float y, float overscrollY) {
-        if (isGlowDisabled()) {
+        if (isGlowDisabled() || !allowsEdgeEffect(overscrollX, overscrollY)) {
             return;
         }
         boolean invalidate = false;
@@ -1711,7 +1740,7 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
     }
 
     void absorbGlows(int velocityX, int velocityY) {
-        if (isGlowDisabled()) {
+        if (isGlowDisabled() || !allowsEdgeEffect(velocityX, velocityY)) {
             return;
         }
         if (velocityX < 0) {
@@ -2040,6 +2069,7 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
         }
         stopScroll();
         mIsAttached = false;
+        cancelPrefetchRecovery();
         if (mLayout != null) {
             mLayout.dispatchDetachedFromWindow(this, mRecycler);
         }
@@ -2571,6 +2601,30 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
         }
     }
 
+    void schedulePrefetchRecovery(@Nullable Adapter<?> adapter) {
+        if (!mIsAttached || adapter == null || adapter != mAdapter || mPrefetchRecovery != null) return;
+        mPrefetchRecovery = new Runnable() {
+            @Override
+            public void run() {
+                if (mPrefetchRecovery != this) return;
+                if (isComputingLayout()) {
+                    mRecoverPrefetchOnExit = true;
+                    return;
+                }
+                mPrefetchRecovery = null;
+                if (mIsAttached && adapter == mAdapter) mObserver.onChanged();
+            }
+        };
+        postOnAnimation(mPrefetchRecovery);
+    }
+
+    private void cancelPrefetchRecovery() {
+        if (mPrefetchRecovery == null) return;
+        removeCallbacks(mPrefetchRecovery);
+        mPrefetchRecovery = null;
+        mRecoverPrefetchOnExit = false;
+    }
+
     void onEnterLayoutOrScroll() {
         mLayoutOrScrollCounter++;
     }
@@ -2587,6 +2641,10 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
                         + "Some calls are not matching" + exceptionLabel());
             }
             mLayoutOrScrollCounter = 0;
+            if (mRecoverPrefetchOnExit) {
+                mRecoverPrefetchOnExit = false;
+                postOnAnimation(mPrefetchRecovery);
+            }
             if (enableChangeEvents) {
                 dispatchContentChangedIfNecessary();
                 dispatchPendingImportantForAccessibilityChanges();
@@ -3152,7 +3210,9 @@ public class RecyclerView extends ViewGroup implements ScrollingView,
             }
             oldHolder.mShadowedHolder = newHolder;
 
-            addAnimatingView(oldHolder);
+            if (!oldHolderDisappearing) {
+                addAnimatingView(oldHolder);
+            }
             mRecycler.unscrapView(oldHolder);
             newHolder.setIsRecyclable(false);
             newHolder.mShadowingHolder = oldHolder;

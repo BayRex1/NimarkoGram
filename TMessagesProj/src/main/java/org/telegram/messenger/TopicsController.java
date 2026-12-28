@@ -24,7 +24,6 @@ import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.Components.Forum.ForumUtilities;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -544,6 +543,11 @@ public class TopicsController extends BaseController {
     }
 
     public void reloadTopics(long chatId, ArrayList<TLRPC.TL_forumTopic> topicsToReload, Runnable callback) {
+        reloadTopics(chatId, topicsToReload, callback, null);
+    }
+
+    private void reloadTopics(long chatId, ArrayList<TLRPC.TL_forumTopic> topicsToReload, Runnable callback,
+                              java.util.function.BooleanSupplier navigation) {
         final boolean isMonoForum = getMessagesController().isMonoForum(-chatId);
         TLObject request;
 
@@ -566,6 +570,7 @@ public class TopicsController extends BaseController {
             request = req;
         }
         getConnectionsManager().sendRequest(request, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
+            if (navigation != null && !navigation.getAsBoolean()) return;
             if (response != null && isMonoForum) {
                 LongSparseArray<TLRPC.Message> messagesMap = new LongSparseArray<>();
                 TLRPC.TL_messages_savedDialogs dialogs = (TLRPC.TL_messages_savedDialogs) response;
@@ -575,6 +580,7 @@ public class TopicsController extends BaseController {
                 }
 
                 AndroidUtilities.runOnUIThread(() -> {
+                    if (navigation != null && !navigation.getAsBoolean()) return;
                     getMessagesController().putUsers(dialogs.users, false);
                     getMessagesController().putChats(dialogs.chats, false);
 
@@ -601,6 +607,7 @@ public class TopicsController extends BaseController {
                     messagesMap.put(topics.messages.get(i).id, topics.messages.get(i));
                 }
                 AndroidUtilities.runOnUIThread(() -> {
+                    if (navigation != null && !navigation.getAsBoolean()) return;
                     getMessagesController().putUsers(((TLRPC.TL_messages_forumTopics) response).users, false);
                     getMessagesController().putChats(((TLRPC.TL_messages_forumTopics) response).chats, false);
 
@@ -611,6 +618,8 @@ public class TopicsController extends BaseController {
                         callback.run();
                     }
                 });
+            } else if (navigation != null) {
+                callback.run();
             }
         }));
     }
@@ -754,25 +763,24 @@ public class TopicsController extends BaseController {
         return null;
     }
 
-    private final static int[] countsTmp = new int[5];
-
     public int[] getForumUnreadCount(long chatId) {
         ArrayList<TLRPC.TL_forumTopic> topics = topicsByChatId.get(chatId);
-        Arrays.fill(countsTmp, 0);
+        final int[] counts = new int[5];
         if (topics != null) {
             for (int i = 0; i < topics.size(); i++) {
                 TLRPC.TL_forumTopic topic = topics.get(i);
-                countsTmp[0] += topic.unread_count > 0 ? 1 : 0;
-                countsTmp[1] += topic.unread_mentions_count > 0 ? 1 : 0;
-                countsTmp[2] += topic.unread_reactions_count > 0 ? 1 : 0;
-                if (!getMessagesController().isDialogMuted(-chatId, topic.id)) {
-                    countsTmp[3] += topic.unread_count;
+                final int unread = topic.unread_count;
+                counts[0] += unread > 0 ? 1 : 0;
+                counts[1] += topic.unread_mentions_count > 0 ? 1 : 0;
+                counts[2] += topic.unread_reactions_count > 0 ? 1 : 0;
+                if (unread != 0 && !getMessagesController().isDialogMuted(-chatId, topic.id)) {
+                    counts[3] += unread;
                 }
-                countsTmp[4] += topic.unread_poll_votes_count;
+                counts[4] += topic.unread_poll_votes_count;
 
             }
         }
-        return countsTmp;
+        return counts;
     }
 
     public void onTopicCreated(long dialogId, TLRPC.TL_forumTopic forumTopic, boolean saveInDatabase) {
@@ -1390,8 +1398,13 @@ public class TopicsController extends BaseController {
     }
 
     public void loadTopic(long chatId, long topicId, Runnable runnable) {
+        loadTopicForNavigation(chatId, topicId, null, runnable);
+    }
+
+    public void loadTopicForNavigation(long chatId, long topicId, java.util.function.BooleanSupplier navigation, Runnable runnable) {
         getMessagesStorage().loadTopics(-chatId, topics -> {
             AndroidUtilities.runOnUIThread(() -> {
+                if (navigation != null && !navigation.getAsBoolean()) return;
                 if (BuildVars.LOGS_ENABLED) {
                     FileLog.d("loaded from cache " + chatId + " topics_count=" + (topics == null ? 0 : topics.size()));
                 }
@@ -1409,7 +1422,7 @@ public class TopicsController extends BaseController {
                         topic.id = (int) topicId;
                     }
                     topicToReload.add(topic);
-                    reloadTopics(chatId, topicToReload, runnable);
+                    reloadTopics(chatId, topicToReload, runnable, navigation);
                 }
             });
         });

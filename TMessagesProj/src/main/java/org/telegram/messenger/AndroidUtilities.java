@@ -2885,7 +2885,7 @@ public class AndroidUtilities {
         return result;
     }
 
-    public static File getCacheDir() {
+    static File externalCacheDir(boolean requireSelection, String selection) {
         String state = null;
         try {
             state = Environment.getExternalStorageState();
@@ -2893,20 +2893,25 @@ public class AndroidUtilities {
             FileLog.e(e);
         }
 
+        if (requireSelection && !Environment.MEDIA_MOUNTED.equals(state)) return null;
         if (state == null || state.startsWith(Environment.MEDIA_MOUNTED)) {
             FileLog.d("external dir mounted");
             try {
                 File file;
 
                 File[] dirs = ApplicationLoader.applicationContext.getExternalCacheDirs();
+                if (dirs == null || dirs.length == 0) return null;
                 file = dirs[0];
-                if (!TextUtils.isEmpty(SharedConfig.storageCacheDir)) {
+                if (!TextUtils.isEmpty(selection)) {
+                    boolean matched = false;
                     for (int a = 0; a < dirs.length; a++) {
-                        if (dirs[a] != null && dirs[a].getAbsolutePath().startsWith(SharedConfig.storageCacheDir)) {
+                        if (dirs[a] != null && dirs[a].getAbsolutePath().startsWith(selection)) {
                             file = dirs[a];
+                            matched = true;
                             break;
                         }
                     }
+                    if (requireSelection && !matched) return null;
                 }
 
                 FileLog.d("check dir " + (file == null ? null : file.getPath()) + " ");
@@ -2919,6 +2924,16 @@ public class AndroidUtilities {
                 FileLog.e(e);
             }
         }
+        return null;
+    }
+
+    public static boolean supportsTransformFeedback() {
+        return !"HUAWEI".equalsIgnoreCase(Build.MANUFACTURER) || !"HBN-LX9".equalsIgnoreCase(Build.MODEL);
+    }
+
+    public static File getCacheDir() {
+        File external = externalCacheDir(false, SharedConfig.storageCacheDir);
+        if (external != null) return external;
         try {
             File file = ApplicationLoader.applicationContext.getCacheDir();
             if (file != null) {
@@ -3295,7 +3310,7 @@ public class AndroidUtilities {
     }
 
     public static boolean isTablet() {
-        return isTabletInternal() /*&& !SharedConfig.forceDisableTabletMode*/;
+        return isTabletInternal() ;
     }
 
     public static boolean isFold() {
@@ -4491,8 +4506,11 @@ public class AndroidUtilities {
             String ext = idx < 0 ? null : fileName.substring(idx + 1);
             if (ext == null && mimeType != null) {
                 String mime = mimeType.split(";", 2)[0].trim();
-                ext = "application/pdf".equalsIgnoreCase(mime) ? "pdf"
-                        : app.nimarkogram.messenger.documents.DocumentTypes.officeFormat(null, mime);
+                if ("application/pdf".equalsIgnoreCase(mime)) ext = "pdf";
+                else if ("application/msword".equalsIgnoreCase(mime)) ext = "doc";
+                else if ("application/vnd.ms-excel".equalsIgnoreCase(mime)) ext = "xls";
+                else if ("application/vnd.ms-powerpoint".equalsIgnoreCase(mime)) ext = "ppt";
+                else ext = app.nimarkogram.messenger.documents.DocumentTypes.officeFormat(null, mime);
             }
             if (idx >= 0 || !TextUtils.isEmpty(ext)) {
                 if (restrict && MessageObject.isV(ext)) {
@@ -4572,7 +4590,7 @@ public class AndroidUtilities {
         }
         String mimeType = message.type == MessageObject.TYPE_FILE || message.type == MessageObject.TYPE_TEXT ? message.getMimeType() : null;
         try {
-            if (!protectedDocument && app.nimarkogram.messenger.distribution.ClientPlugins.openFile(f, message.getFileName(), mimeType)) return true;
+            if (!protectedDocument && app.nimarkogram.messenger.distribution.ClientPlugins.openFile(f, message.getFileName(), mimeType, message, activity, owner)) return true;
         } catch (Throwable t) {
             FileLog.e("nimarko: file-hook dispatch failed", t);
         }
@@ -4986,12 +5004,14 @@ public class AndroidUtilities {
         final ButtonWithCounterView buttonView = new ButtonWithCounterView(activity, null).setRound();
         buttonView.setText(getString(R.string.ConnectingConnectProxy));
         buttonView.setOnClickListener(v -> {
+            final SharedConfig.ProxyInfo info = new SharedConfig.ProxyInfo(settings);
+            app.nimarkogram.messenger.distribution.ClientRelays.beforeProxySelection(info);
             SharedPreferences.Editor editor = MessagesController.getGlobalMainSettings().edit();
             editor.putBoolean("proxy_enabled", true);
+            if (settings.getType() != ProxySettings.Type.SOCKS5) editor.putBoolean("proxy_enabled_calls", false);
             settings.toSharedPreferences(editor);
             editor.commit();
 
-            final SharedConfig.ProxyInfo info = new SharedConfig.ProxyInfo(settings);
             SharedConfig.currentProxy = SharedConfig.addProxy(info);
 
             ConnectionsManager.setProxySettings(true, settings);
@@ -5489,7 +5509,13 @@ public class AndroidUtilities {
         return new File(FileLoader.getDirectory(FileLoader.MEDIA_DIR_CACHE), "sharing/");
     }
 
+    private static volatile String cachedCertificateSHA256;
+
     public static String getCertificateSHA256Fingerprint() {
+        String fingerprint = cachedCertificateSHA256;
+        if (fingerprint != null) {
+            return fingerprint;
+        }
         PackageManager pm = ApplicationLoader.applicationContext.getPackageManager();
         String packageName = ApplicationLoader.applicationContext.getPackageName();
         try {
@@ -5499,7 +5525,12 @@ public class AndroidUtilities {
             InputStream input = new ByteArrayInputStream(cert);
             CertificateFactory cf = CertificateFactory.getInstance("X509");
             X509Certificate c = (X509Certificate) cf.generateCertificate(input);
-            return Utilities.bytesToHex(Utilities.computeSHA256(c.getEncoded()));
+            byte[] digest = Utilities.computeSHA256(c.getEncoded());
+            fingerprint = Utilities.bytesToHex(digest);
+            if (fingerprint.length() == 64 && !java.util.Arrays.equals(digest, new byte[32])) {
+                cachedCertificateSHA256 = fingerprint;
+            }
+            return fingerprint;
         } catch (Throwable ignore) {
 
         }
@@ -6737,7 +6768,7 @@ public class AndroidUtilities {
             int hapticType;
             switch (app.nimarkogram.messenger.AppConfig.vibrateInChats) {
                 case app.nimarkogram.messenger.AppConfig.VIBRATE_DISABLE:
-                    return; // user opted-out at this granularity
+                    return;
                 case app.nimarkogram.messenger.AppConfig.VIBRATE_CLICK:
                     hapticType = HapticFeedbackConstants.VIRTUAL_KEY;
                     break;

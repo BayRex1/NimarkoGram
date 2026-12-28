@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img alt="MofGram 13.2.1" src="https://img.shields.io/badge/MofGram-13.2.1-ff4fa3">
+  <img alt="MofGram 13.4.6" src="https://img.shields.io/badge/MofGram-13.4.6-ff4fa3">
   <a href="LICENSE"><img alt="Лицензия GPL-2.0" src="https://img.shields.io/badge/license-GPL--2.0-6f42c1"></a>
   <img alt="Android 7.0 и новее" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white">
   <img alt="Telegram 13.4.4" src="https://img.shields.io/badge/Telegram-13.4.4-26A5E4?logo=telegram&logoColor=white">

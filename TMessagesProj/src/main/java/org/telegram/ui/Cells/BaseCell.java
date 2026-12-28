@@ -24,9 +24,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import org.telegram.messenger.FileLog;
-import org.telegram.ui.Components.SizeNotifierFrameLayout;
 
-public abstract class BaseCell extends ViewGroup implements SizeNotifierFrameLayout.IViewWithInvalidateCallback {
+public abstract class BaseCell extends ViewGroup {
 
     private final class CheckForTap implements Runnable {
         public void run() {
@@ -69,7 +68,7 @@ public abstract class BaseCell extends ViewGroup implements SizeNotifierFrameLay
         setWillNotDraw(false);
         setFocusable(true);
 
-        setHapticFeedbackEnabled(!app.nimarkogram.messenger.AppConfig.disableVibration);
+        app.nimarkogram.messenger.utils.VibrateUtils.applyPreference(this);
     }
 
     public static void setDrawableBounds(Drawable drawable, int x, int y) {
@@ -136,20 +135,7 @@ public abstract class BaseCell extends ViewGroup implements SizeNotifierFrameLay
         return getWidth();
     }
 
-    protected Runnable invalidateCallback;
-    @Override
-    public void listenInvalidate(Runnable callback) {
-        invalidateCallback = callback;
-    }
-
     public void invalidateLite() {
-        super.invalidate();
-    }
-    @Override
-    public void invalidate() {
-        if (invalidateCallback != null) {
-            invalidateCallback.run();
-        }
         super.invalidate();
     }
 

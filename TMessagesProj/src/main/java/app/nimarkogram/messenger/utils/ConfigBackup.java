@@ -93,7 +93,8 @@ public final class ConfigBackup {
                 "enabled", "b", "use_avatar", "b", "lite_mode", "b"));
 
         out.put(PREFS_WSBYPASS, schema(
-                "configured", "b", "enabled", "b", "suspend_on_vpn", "b"));
+                "configured", "b", "enabled", "b", "suspend_on_vpn", "b",
+                "voip_bypass_configured", "b", "voip_bypass_enabled", "b"));
         out.put(PREFS_UPDATE, schema("autoOTA", "b"));
         out.put(PREFS_INFO_CARDS, schema(
                 "enabled", "b", "activePills", "s", "hiddenPills", "s",
@@ -146,9 +147,7 @@ public final class ConfigBackup {
             if (isDeviceLocalSecurityKey(key)) return null;
 
             if (key.startsWith("customSavedMessages") || key.startsWith("nimarkoSavedMessages")) return null;
-            if (key.startsWith("notificationReaction_") || key.startsWith("notificationReactionEmoji_")) {
-                return "s";
-            }
+            if (key.startsWith("notificationReaction_") || key.startsWith("notificationReactionEmoji_")) return null;
             if (JSON_STRING_BACKED_MAIN_KEYS.contains(key)) return "s";
             try {
                 Field field = AppConfig.class.getDeclaredField(key);
@@ -350,6 +349,14 @@ public final class ConfigBackup {
         SharedPreferences preferences = prefs(pending.name);
         SharedPreferences.Editor editor = preferences.edit();
         Map<String, ?> current = preferences.getAll();
+        if (PREFS_WSBYPASS.equals(pending.name)) {
+            Object calls = pending.values.get("voip_bypass_enabled");
+            if (calls == null) calls = current.get("voip_bypass_enabled");
+            if (calls instanceof Boolean) {
+                pending.values.put("voip_bypass_enabled", calls);
+                pending.values.put("voip_bypass_configured", true);
+            }
+        }
         for (Map.Entry<String, ?> entry : current.entrySet()) {
             if (expectedType(pending.name, entry.getKey(), entry.getValue()) != null) {
                 editor.remove(entry.getKey());
@@ -430,10 +437,14 @@ public final class ConfigBackup {
     }
 
     public static boolean importJson(String json) {
+        return importJson(json, null);
+    }
+
+    public static boolean importJson(String json, Runnable restartFailed) {
         try {
             return ClientPlugins
                     .withPortablePluginSettingsTransaction(() ->
-                            AppConfig.withSettingsTransaction(() -> importJsonLocked(json)));
+                            AppConfig.withSettingsTransaction(() -> importJsonLocked(json, restartFailed)));
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
@@ -442,7 +453,7 @@ public final class ConfigBackup {
         }
     }
 
-    private static boolean importJsonLocked(String json) {
+    private static boolean importJsonLocked(String json, Runnable restartFailed) {
         if (json == null || json.length() == 0 || !withinSizeLimit(json)) return false;
         Map<String, Map<String, Object>> snapshots = null;
         PreparedPythonReplacement preparedPython = null;
@@ -552,6 +563,7 @@ public final class ConfigBackup {
         } catch (Throwable t) {
 
             FileLog.e("Nimarko config import committed but restart failed", t);
+            if (restartFailed != null) org.telegram.messenger.AndroidUtilities.runOnUIThread(restartFailed);
         }
         return true;
     }

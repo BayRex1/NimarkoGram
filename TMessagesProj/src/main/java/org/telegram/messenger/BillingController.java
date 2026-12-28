@@ -45,6 +45,7 @@ import java.text.NumberFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Currency;
+import java.util.Locale;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,7 +69,7 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
 
     private final Map<String, Consumer<BillingResult>> resultListeners = new HashMap<>();
     private final Set<String> requestingTokens = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final Map<String, Integer> currencyExpMap = new HashMap<>();
+    private volatile Map<String, Integer> currencyExpMap;
     private final BillingClient billingClient;
     private String lastPremiumTransaction;
     private String lastPremiumToken;
@@ -89,7 +90,10 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
                 .setListener(this)
                 .build();
         try {
-            Utilities.globalQueue.postRunnable(() -> cacheBillingDiagnosticVersions(ctx));
+            Utilities.globalQueue.postRunnable(() -> {
+                cacheBillingDiagnosticVersions(ctx);
+                currencyExponents();
+            });
         } catch (Throwable ignored) {
             billingDiagnosticVersions = "sdk=unavailable play_code=unavailable";
         }
@@ -151,8 +155,28 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
         return formatCurrency(amount, currency, exp, false);
     }
 
-    private static NumberFormat currencyInstance;
-    private static NumberFormat currencyInstanceRounded;
+    private static final ThreadLocal<CurrencyFormat> currencyFormat = new ThreadLocal<>();
+
+    private static final class CurrencyFormat {
+        final Locale locale;
+        final NumberFormat formatter;
+
+        CurrencyFormat(Locale locale) {
+            this.locale = locale;
+            formatter = NumberFormat.getCurrencyInstance(locale);
+        }
+    }
+
+    private static NumberFormat localCurrencyFormat() {
+        Locale locale = Locale.getDefault(Locale.Category.FORMAT);
+        CurrencyFormat current = currencyFormat.get();
+        if (current == null || !current.locale.equals(locale)) {
+            current = new CurrencyFormat(locale);
+            currencyFormat.set(current);
+        }
+        return current.formatter;
+    }
+
     public String formatCurrency(long amount, String currency, int exp, boolean rounded) {
         if (currency == null || currency.isEmpty()) {
             return String.valueOf(amount);
@@ -163,11 +187,16 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
         if ("XTR".equalsIgnoreCase(currency)) {
             return "XTR " + LocaleController.formatNumber(amount, ',');
         }
-        Currency cur = Currency.getInstance(currency);
+        Currency cur;
+        try {
+            cur = Currency.getInstance(currency);
+        } catch (IllegalArgumentException unknown) {
+            String value = exp >= 0 && exp <= 18
+                    ? java.math.BigDecimal.valueOf(amount, exp).toPlainString() : Long.toString(amount);
+            return value + " " + currency;
+        }
         if (cur != null) {
-            if (currencyInstance == null) {
-                currencyInstance = NumberFormat.getCurrencyInstance();
-            }
+            NumberFormat currencyInstance = localCurrencyFormat();
             currencyInstance.setCurrency(cur);
             if (rounded) {
                 currencyInstance.setMaximumFractionDigits(0);
@@ -182,10 +211,17 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
         return amount + " " + currency;
     }
 
-    @SuppressWarnings("ConstantConditions")
+    private Map<String, Integer> currencyExponents() {
+        Map<String, Integer> ready = currencyExpMap;
+        if (ready != null) return ready;
+        Map<String, Integer> loaded = new HashMap<>();
+        BillingUtilities.extractCurrencyExp(loaded);
+        if (!loaded.isEmpty()) currencyExpMap = loaded;
+        return loaded;
+    }
+
     public int getCurrencyExp(String currency) {
-        BillingUtilities.extractCurrencyExp(currencyExpMap);
-        return currencyExpMap.getOrDefault(currency, 0);
+        return currencyExponents().getOrDefault(currency, 0);
     }
 
     public void startConnection() {
@@ -193,7 +229,6 @@ public class BillingController implements PurchasesUpdatedListener, BillingClien
             return;
         }
         try {
-            BillingUtilities.extractCurrencyExp(currencyExpMap);
             if (!BuildVars.useInvoiceBilling()) {
                 billingClient.startConnection(this);
             }

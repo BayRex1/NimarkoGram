@@ -22,6 +22,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Context;
@@ -175,8 +176,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     private boolean isHidden;
 
     private AnimatorSet cameraInitAnimation;
-    // NG: widened from CameraViewInternal to BaseCameraView so the field can hold
-    // either the stock {@link CameraView} (via {@link CameraViewInternal}) or the
     protected app.nimarkogram.messenger.camera.BaseCameraView cameraView;
     private final CameraViewItemDecoration cameraViewItemDecoration;
     private TextView recordTime;
@@ -190,7 +189,9 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     public boolean cameraOpened;
     private boolean canSaveCameraPreview;
     private AnimatorSet cameraAnimation;
-    private boolean closingCamera;
+    private CameraCloseTransition cameraCloseTransition;
+    private AnimatorSet cameraDragAnimation;
+    private float cameraPreviewScale = 1f;
     private float cameraOpenProgress;
     private int[] animateCameraValues = new int[5];
     private int videoRecordTime;
@@ -199,8 +200,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     private FrameLayout cameraPanel;
     public android.widget.FrameLayout cameraIcon;
     private static final boolean HIDE_CAMERA_TILE = false;
-    private final boolean disableAttachCamera = app.nimarkogram.messenger.AppConfig.disableAttachCamera;
-    // Outer-class camera glyph (shared with the cameraIcon overlay below).
     private Drawable nimarkoCameraGlyph;
     private Drawable getNimarkoCameraGlyph() {
         if (nimarkoCameraGlyph == null) {
@@ -210,7 +209,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     }
     private ShutterButton shutterButton;
     private ZoomControlView zoomControlView;
-    // button while the user holds-to-record. Slide-up gesture commits the
     private LockAnimationView lockAnimationView;
     private AnimatorSet zoomControlAnimation;
     private Runnable zoomControlHideRunnable;
@@ -259,14 +257,8 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     private int itemsPerRow = 3;
 
     private boolean deviceHasGoodCamera;
-    /** Per-layout fallback after CameraX capability/bind failure; keeps the user's saved preference intact. */
     private boolean cameraXFallbackToStock;
-    // checkCamera() can re-bind the lifecycle after a permission round-trip.
     private boolean needRebindCamera = false;
-    // JPEGs to match the user's hold orientation. Stock CameraView already
-    // gets rotation via CameraSession.updateRotation() — only the CameraX
-    // backend needs this manual wiring. Enabled when the camera view is
-    // created in showCamera(), disabled in hideCamera()/onPause().
     private OrientationEventListener cameraOrientationListener;
     private boolean galleryAdaptersUpdatePosted;
     private final Runnable galleryAdaptersUpdateRunnable = new Runnable() {
@@ -319,6 +311,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     private void fallbackToStockCamera(app.nimarkogram.messenger.camera.CameraXView failedView) {
         if (failedView == null || cameraView != failedView || parentAlert.destroyed) return;
         cancelPendingPhoto();
+        if (cameraCloseTransition != null) closeCamera(false);
         cameraXFallbackToStock = true;
         isCameraFrontfaceBeforeEnteringEditMode = failedView.isFrontface();
         failedView.setCameraFailureCallback(null);
@@ -973,7 +966,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         gridView.getFastScroll().setOutlineProvider(ViewOutlineProvider.BOUNDS);
         gridView.getFastScroll().setClipToOutline(true);
         gridView.getFastScroll().topOffset = parentAlert.getHeaderRowHeight();
-        gridView.setAdapter(adapter = new PhotoAttachAdapter(context, !HIDE_CAMERA_TILE && needCamera && !disableAttachCamera));
+        gridView.setAdapter(adapter = new PhotoAttachAdapter(context, !HIDE_CAMERA_TILE && needCamera && !app.nimarkogram.messenger.AppConfig.disableAttachCamera));
         gridView.getRecycledViewPool().setMaxRecycledViews(0, 64);
         gridView.addItemDecoration(new GridBackgroundDecoration());
         gridView.addItemDecoration(cameraViewItemDecoration = new CameraViewItemDecoration(gridView));
@@ -1057,12 +1050,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         layoutManager.setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
             @Override
             public int getSpanSize(int position) {
-                // NG: the adapter's needCamera is forced to false (no in-grid
-                // camera/permission cell at position 0), so the upstream
-                // `noCameraPermissions && position == 0` full-width branch and
-                // the matching position-- shift no longer apply — keeping them
-                // made position 0 a regular photo claim a full grid row, leaving
-                // the next two slots blank when camera permission was denied.
                 if (position == adapter.itemsCount - 1 || noGalleryPermissions && position == 0) {
                     return layoutManager.getSpanCount();
                 }
@@ -1450,7 +1437,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 return;
             }
             openPhotoViewer(null, false, false);
-            // doesn't exist on the CameraX backend; skip for that path.
             if (!isCameraXBackend()) {
                 CameraController.getInstance().stopPreview(cameraView.getCameraSessionObject());
             }
@@ -1467,7 +1453,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             showZoomControls(true, true);
         });
 
-        // user long-presses the shutter button to start a video recording.
         lockAnimationView = new LockAnimationView(context);
         lockAnimationView.setVisibility(GONE);
         lockAnimationView.setAlpha(0.0f);
@@ -1506,10 +1491,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     BulletinFactory.of(cameraView, resourcesProvider).createErrorBulletin(LocaleController.getString(R.string.GlobalAttachVideoRestricted)).show();
                     return false;
                 }
-                // NG: CameraX video-capture теперь реализован (VideoCapture<Recorder>
-                // `return false` для CameraX — из-за него удержание кнопки на «Нажмите
-                // для фото, удерживайте для видео» вообще не запускало запись. Убрано,
-                // чтобы длинное нажатие дошло до recordVideo и писало видео.
                 if (Build.VERSION.SDK_INT >= 23) {
                     if (getContext().checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                         requestingPermissions = true;
@@ -1536,19 +1517,20 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     AndroidUtilities.runOnUIThread(videoRecordRunnable, 1000);
                 };
                 AndroidUtilities.lockOrientation(baseFragment.getParentActivity());
-                // backends emit identical PhotoEntry objects.
                 final File recordingFile = outputFile;
                 final boolean recordingFrontFacing = cameraView.isFrontface();
+                final CameraView recordingOwner = cameraView instanceof CameraView ? (CameraView) cameraView : null;
                 org.telegram.messenger.camera.CameraController.VideoTakeCallback onVideoSaved = (thumbPath, duration) -> {
+                    File resultFile = recordingOwner == null ? recordingFile : recordingOwner.resolveRecordingFile(recordingFile);
                     if (parentAlert.destroyed) {
-                        if (recordingFile != null) recordingFile.delete();
+                        if (resultFile != null) resultFile.delete();
                         if (thumbPath != null) new File(thumbPath).delete();
                         return;
                     }
-                    boolean validVideo = recordingFile != null && recordingFile.isFile()
-                            && recordingFile.length() > 0 && duration > 0;
+                    boolean validVideo = resultFile != null && resultFile.isFile()
+                            && resultFile.length() > 0 && duration > 0;
                     if (!validVideo) {
-                        if (recordingFile != null) recordingFile.delete();
+                        if (resultFile != null) resultFile.delete();
                         if (thumbPath != null) new File(thumbPath).delete();
                         if (outputFile == recordingFile) {
                             outputFile = null;
@@ -1567,7 +1549,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                             height = options.outHeight;
                         }
                     } catch (Exception ignore) {}
-                    MediaController.PhotoEntry photoEntry = new MediaController.PhotoEntry(0, lastImageId--, 0, recordingFile.getAbsolutePath(), 0, true, width, height, 0);
+                    MediaController.PhotoEntry photoEntry = new MediaController.PhotoEntry(0, lastImageId--, 0, resultFile.getAbsolutePath(), 0, true, width, height, 0);
                     photoEntry.duration = (int) (duration / 1000f);
                     photoEntry.thumbPath = thumbPath;
                     if (parentAlert.avatarPicker != 0 && recordingFrontFacing) {
@@ -1584,8 +1566,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                         openPhotoViewer(photoEntry, false, false);
                     }
                 };
-                // as recording starts; the slide-up gesture handler below
-                // animates the lock progress and snaps to locked.
                 lockAnimationView.setVisibility(View.VISIBLE);
                 lockAnimationView.animate().alpha(1f).setDuration(200).start();
                 lockAnimationView.setCurrentMove(0);
@@ -1611,9 +1591,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                         lockAnimationView.setLocked(false);
                     });
                 } else {
-                    // outputFile via VideoCapture<Recorder> and surfaces a thumb
-                    // + duration through onStop on finalize. Start the recording
-                    // timer the same way the stock path does (1s tick).
                     AndroidUtilities.runOnUIThread(videoRecordRunnable, 1000);
                     cameraView.recordVideo(outputFile, parentAlert.avatarPicker != 0, (thumbPath, duration) -> onVideoSaved.onFinishVideoRecording(thumbPath, duration));
                     if (outputFile != recordingFile) {
@@ -1646,7 +1623,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
 
             @Override
             public void shutterReleased() {
-                // doesn't have one. Gate the null-check on the active backend.
                 final boolean isCameraX = isCameraXBackend();
                 if (pendingPhotoFile != null || cameraView == null) return;
                 if (isCameraX && cameraView instanceof app.nimarkogram.messenger.camera.CameraXView
@@ -1737,9 +1713,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     showZoomControls(true, true);
                     float ratio = -val2 / dp(200);
                     zoomControlView.setZoom(ratio, true);
-                    // hint while the user slides up during an active video
-                    // recording. setCurrentMove animates the lock progress,
-                    // setLocked snaps to the locked state once the gesture
                     if (shutterButton.getState() == ShutterButton.State.RECORDING) {
                         if (ratio >= 1.0f) {
                             lockAnimationView.setLocked(true);
@@ -1793,8 +1766,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 if (flashAnimationInProgress || cameraView == null || !cameraView.isInited() || !cameraOpened) {
                     return;
                 }
-                // CameraSession (peek+set semantics), CameraX path advances
-                // its own internal cycle via setNextFlashMode().
                 final String current;
                 final String next;
                 if (!isCameraXBackend()) {
@@ -1902,20 +1873,12 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     private void openCameraByClick() {
         cancelPendingPhotoViewerOpen();
         if (SharedConfig.inappCamera) {
-            // NG: with HIDE_CAMERA_TILE, the camera tile is removed from the
-            // adapter so the gridView's checkCamera() / showCamera() flow may
-            // not have run by the time the user taps the floating cameraIcon.
-            // Force-init cameraView first so openCamera() doesn't early-return
-            // on `cameraView == null` (silent fail — user sees nothing).
             if (cameraView == null) {
                 showCamera();
             }
             if (cameraView != null) {
                 openCamera(true);
             } else if (parentAlert.delegate != null) {
-                // showCamera() refused (no permission / cameraOpened flag /
-                // parentAlert paused). Last-resort: hand off to the delegate's
-                // system-camera intent so the user gets SOMETHING when tapping.
                 parentAlert.delegate.didPressedButton(0, false, true, 0, 0, 0, parentAlert.isCaptionAbove(), false, 0);
             }
         } else {
@@ -2434,7 +2397,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                                     ObjectAnimator.ofFloat(cameraPhotoRecyclerView, View.ALPHA, 0.0f));
                                 animatorSet.setDuration(220);
                                 animatorSet.setInterpolator(CubicBezierInterpolator.DEFAULT);
-                                animatorSet.start();
+                                startCameraDragAnimation(animatorSet);
                             }
                         }
                     }
@@ -2461,7 +2424,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                                 ObjectAnimator.ofFloat(cameraPhotoRecyclerView, View.ALPHA, 1.0f));
                             animatorSet.setDuration(250);
                             animatorSet.setInterpolator(interpolator);
-                            animatorSet.start();
+                            startCameraDragAnimation(animatorSet);
                             cameraPanel.setTag(null);
                         }
                     }
@@ -2896,10 +2859,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 } else if (app.nimarkogram.messenger.camera.CameraXUtils.isCurrentCameraCameraX()
                         && !cameraXFallbackToStock
                         && app.nimarkogram.messenger.camera.CameraXView.hasGoodCamera(getContext())) {
-                    // type selector, defer the "good camera" check to
-                    // stock {@link CameraController#initCamera} probe targets
-                    // the legacy Camera1/Camera2 path and would mis-report on
-                    // CameraX-only configurations.
                     deviceHasGoodCamera = app.nimarkogram.messenger.camera.CameraXView.hasGoodCamera(getContext());
                 } else {
                     if (app.nimarkogram.messenger.camera.CameraXUtils.isCurrentCameraCameraX()) cameraXFallbackToStock = true;
@@ -2911,7 +2870,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             } else if (app.nimarkogram.messenger.camera.CameraXUtils.isCurrentCameraCameraX()
                     && !cameraXFallbackToStock
                     && app.nimarkogram.messenger.camera.CameraXView.hasGoodCamera(getContext())) {
-                // runtime-permission gate to traverse).
                 deviceHasGoodCamera = app.nimarkogram.messenger.camera.CameraXView.hasGoodCamera(getContext());
             } else {
                 if (app.nimarkogram.messenger.camera.CameraXUtils.isCurrentCameraCameraX()) cameraXFallbackToStock = true;
@@ -2927,11 +2885,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         if (!parentAlert.destroyed && parentAlert.isShowing() && deviceHasGoodCamera && parentAlert.getBackDrawable().getAlpha() != 0 && !cameraOpened) {
             showCamera();
         }
-        // host activity goes through a config-change while the attach alert is
-        // open. {@link #onPause()} flips {@code needRebindCamera = true} so the
-        // next {@link #checkCamera(boolean)} re-binds the use-cases via the
-        // backend's {@link BaseCameraView#rebind()} hook. Stock CameraView
-        // re-runs {@link androidx.camera.lifecycle.ProcessCameraProvider#bindToLifecycle}.
         if (isCameraXBackend()
                 && cameraOpened && needRebindCamera && cameraView != null) {
             cameraView.rebind();
@@ -2971,7 +2924,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         animateCameraValues[0] = 0;
         animateCameraValues[1] = itemSize;
         animateCameraValues[2] = itemSize * 2 + dp(GAP);
-        additionCloseCameraY = 0;
         cameraExpanded = true;
         if (cameraView != null) {
             cameraView.setFpsLimit(-1);
@@ -2981,7 +2933,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         setAlertKeepScreenOn(true);
         if (animated) {
             setCameraOpenProgress(0);
-            closingCamera = false;
             if (gridView != null) {
                 gridView.invalidate();
             }
@@ -3218,18 +3169,12 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         if (parentAlert.paused || !mediaEnabled || !CameraView.isCameraAllowed()) {
             return;
         }
-        if (disableAttachCamera && !force) {
+        if (app.nimarkogram.messenger.AppConfig.disableAttachCamera && !force) {
             return;
         }
         if (cameraView == null) {
-            final boolean lazy = true; // Yippe: hard-disable instant camera preview tile
+            final boolean lazy = true;
             final boolean frontface = isCameraFrontfaceBeforeEnteringEditMode != null ? isCameraFrontfaceBeforeEnteringEditMode : parentAlert.openWithFrontFaceCamera;
-            // CAMERA_X in NimarkoCameraTypeSelector + the device passes the
-            // CameraX support gate. Otherwise stick with the stock backend so
-            // existing record-video / take-picture paths (which depend on
-            // {@link CameraController} + {@link CameraSessionWrapper}) keep
-            // working. CAMERA_SYSTEM is already early-returned in checkCamera()
-            // before we get here.
             final boolean useCameraX = app.nimarkogram.messenger.camera.CameraXUtils.isCurrentCameraCameraX()
                     && !cameraXFallbackToStock
                     && app.nimarkogram.messenger.camera.CameraXView.hasGoodCamera(getContext());
@@ -3241,8 +3186,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                         new app.nimarkogram.messenger.camera.CameraXView(getContext(), frontface);
                 cameraView = cameraXView;
                 cameraXView.setCameraFailureCallback(() -> fallbackToStockCamera(cameraXView));
-                // so saved JPEGs are right-side-up regardless of activity orientation.
-                // Re-enabled each showCamera() because hideCamera() disables it.
                 if (cameraOrientationListener == null) {
                     cameraOrientationListener = new OrientationEventListener(getContext()) {
                         @Override
@@ -3286,8 +3229,12 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     } else if (cameraAnimation != null) {
                         maxY = AndroidUtilities.lerp(maxY, view.getMeasuredHeight(), cameraOpenProgress);
                     }
-                    if ((cameraAnimation != null)) {
-                        AndroidUtilities.rectTmp.set(animationClipLeft + cameraViewOffsetX * (1f - cameraOpenProgress), Math.max(animationClipTop, getCameraFadeClipTop(view)), animationClipRight, Math.min(animationClipBottom, getCameraFadeClipBottom(view)));
+                    if (cameraCloseTransition != null && cameraCloseTransition.preview == view) {
+                        RectF clip = cameraCloseTransition.clip;
+                        outline.setRect((int) Math.floor(clip.left), (int) Math.floor(clip.top),
+                                (int) Math.ceil(clip.right), (int) Math.ceil(clip.bottom));
+                    } else if (cameraAnimation != null) {
+                        getCameraOpeningClip(view, AndroidUtilities.rectTmp);
                         outline.setRect((int) AndroidUtilities.rectTmp.left, (int) AndroidUtilities.rectTmp.top, (int) AndroidUtilities.rectTmp.right, Math.min(maxY, (int) AndroidUtilities.rectTmp.bottom));
                     } else if (cameraAnimation == null && !cameraOpened) {
                         int rad = dp(RADIUS);
@@ -3339,10 +3286,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     if (parentAlert.destroyed || cameraView != createdCameraView) {
                         return;
                     }
-                    // peek-without-mutate logic; CameraX path uses a fixed
-                    // 3-mode cycle (auto/on/off) so we know "next" is always
-                    // distinct from "current" — show the flash toggle iff the
-                    // device reports a flash unit.
                     final String current = createdCameraView.getCurrentFlashMode();
                     final String next;
                     if (createdCameraView.getCameraSession() != null) {
@@ -3436,7 +3379,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             return;
         }
         if (cameraOpened) closeCamera(false);
-        // view is bound; showCamera() flips it back on if needed.
         if (cameraOrientationListener != null) {
             cameraOrientationListener.disable();
         }
@@ -3463,8 +3405,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             return;
         }
         try {
-            // doesn't — fall back to BaseCameraView.getBitmap() (PreviewView's
-            // own pixel snapshot) which is functionally equivalent.
             TextureView textureView = cameraView.getTextureView();
             Bitmap bitmap = textureView != null ? textureView.getBitmap() : cameraView.getBitmap();
             if (bitmap != null) {
@@ -3613,7 +3553,24 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         }
     }
 
-    float additionCloseCameraY;
+    private void startCameraDragAnimation(AnimatorSet animation) {
+        cancelCameraDragAnimation();
+        cameraDragAnimation = animation;
+        animation.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animator) {
+                if (cameraDragAnimation == animator) cameraDragAnimation = null;
+            }
+        });
+        animation.start();
+    }
+
+    private void cancelCameraDragAnimation() {
+        if (cameraDragAnimation != null) {
+            cameraDragAnimation.cancel();
+            cameraDragAnimation = null;
+        }
+    }
 
     private void setAlertKeepScreenOn(boolean keep) {
         Window window = parentAlert.getWindow();
@@ -3635,6 +3592,9 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         if (cameraView == null) return;
         final boolean cancelCapture = pendingPhotoFile != null;
         if (cancelCapture) animated = false;
+        if (animated && cameraCloseTransition != null) return;
+        cancelCameraDragAnimation();
+        final CameraCloseTransition transition = animated ? new CameraCloseTransition(cameraAnimation != null) : null;
         if (cameraAnimation != null) {
             AnimatorSet previous = cameraAnimation;
             cameraAnimation = null;
@@ -3647,15 +3607,13 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             zoomControlHideRunnable = null;
         }
         AndroidUtilities.setLightNavigationBar(parentAlert, AndroidUtilities.computePerceivedBrightness(getThemedColor(Theme.key_windowBackgroundGray)) > 0.721);
-        if (animated) {
-            additionCloseCameraY = cameraView.getTranslationY();
-
-            closingCamera = true;
-            if (gridView != null) {
-                gridView.invalidate();
-            }
+        if (transition != null) {
+            cameraCloseTransition = transition;
+            gridView.invalidate();
             ArrayList<Animator> animators = new ArrayList<>();
-            animators.add(ObjectAnimator.ofFloat(this, "cameraOpenProgress", 0.0f));
+            ValueAnimator progressAnimator = ValueAnimator.ofFloat(0f, 1f);
+            progressAnimator.addUpdateListener(animation -> transition.update((float) animation.getAnimatedValue()));
+            animators.add(progressAnimator);
             animators.add(ObjectAnimator.ofFloat(cameraPanel, View.ALPHA, 0.0f));
             animators.add(ObjectAnimator.ofFloat(zoomControlView, View.ALPHA, 0.0f));
             animators.add(ObjectAnimator.ofFloat(counterTextView, View.ALPHA, 0.0f));
@@ -3679,73 +3637,177 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                     notificationsLocker.unlock();
                     if (cameraAnimation != animator) return;
                     cameraAnimation = null;
-                    cameraExpanded = false;
-                    setAlertKeepScreenOn(false);
-                    setCameraOpenProgress(0f);
-                    if (gridView != null) {
-                        gridView.invalidate();
-                    }
-                    if (cameraView != null) {
-                        cameraView.invalidateOutline();
-                        cameraView.invalidate();
-                    }
-                    cameraOpened = false;
-
-                    if (cameraPanel != null) {
-                        cameraPanel.setVisibility(View.GONE);
-                    }
-                    if (zoomControlView != null) {
-                        zoomControlView.setVisibility(View.GONE);
-                        zoomControlView.setTag(null);
-                    }
-                    if (cameraPhotoRecyclerView != null) {
-                        cameraPhotoRecyclerView.setVisibility(View.GONE);
-                    }
-                    if (cameraView != null) {
-                        cameraView.setFpsLimit(30);
-                        cameraView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+                    if (cameraView == transition.preview) {
+                        finishCameraClose();
+                    } else {
+                        cameraCloseTransition = null;
                     }
                 }
             });
             animatorSet.start();
         } else {
-            cameraExpanded = false;
-            setAlertKeepScreenOn(false);
-            setCameraOpenProgress(0f);
-            animateCameraValues[0] = 0;
-            setCameraOpenProgress(0);
-            cameraPanel.setAlpha(0);
-            cameraPanel.setVisibility(View.GONE);
-            zoomControlView.setAlpha(0);
-            zoomControlView.setTag(null);
-            zoomControlView.setVisibility(View.GONE);
-            cameraPhotoRecyclerView.setAlpha(0);
-            counterTextView.setAlpha(0);
-            cameraPhotoRecyclerView.setVisibility(View.GONE);
-            for (int a = 0; a < 2; a++) {
-                if (flashModeButton[a].getVisibility() == View.VISIBLE) {
-                    flashModeButton[a].setAlpha(0.0f);
+            cameraPanel.setAlpha(0f);
+            zoomControlView.setAlpha(0f);
+            cameraPhotoRecyclerView.setAlpha(0f);
+            counterTextView.setAlpha(0f);
+            for (ImageView flash : flashModeButton) {
+                if (flash.getVisibility() == View.VISIBLE) {
+                    flash.setAlpha(0f);
                     break;
                 }
             }
-            cameraOpened = false;
-            if (cameraView != null) {
-                cameraView.setFpsLimit(30);
-                cameraView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
-            }
-            if (gridView != null) {
-                gridView.invalidate();
-            }
+            finishCameraClose();
         }
         if (cameraView != null) {
             cameraView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
         }
         gridView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
 
-        if (!LiteMode.isEnabled(LiteMode.FLAGS_CHAT) && cameraView != null) {
-            cameraView.showTexture(false, animated);
+        if (transition == null && !LiteMode.isEnabled(LiteMode.FLAGS_CHAT) && cameraView != null) {
+            cameraView.showTexture(false, false);
         }
         if (cancelCapture) hideCamera(true);
+    }
+
+    private void finishCameraClose() {
+        final boolean wasAnimated = cameraCloseTransition != null;
+        cameraCloseTransition = null;
+        cameraOpened = false;
+        cameraExpanded = false;
+        setAlertKeepScreenOn(false);
+        cameraPanel.setVisibility(View.GONE);
+        zoomControlView.setVisibility(View.GONE);
+        zoomControlView.setTag(null);
+        cameraPhotoRecyclerView.setVisibility(View.GONE);
+        checkCameraViewPosition();
+        setCameraOpenProgress(0f);
+        if (cameraView != null) {
+            cameraView.setAlpha(1f);
+            cameraView.setFpsLimit(30);
+            cameraView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+            if (wasAnimated && !LiteMode.isEnabled(LiteMode.FLAGS_CHAT)) {
+                cameraView.showTexture(false, true);
+            }
+        }
+        gridView.invalidate();
+    }
+
+    private PhotoAttachCameraCell findCameraCloseTile(RectF bounds, RectF visibleBounds, Rect visible) {
+        if (!adapter.needCamera || !deviceHasGoodCamera || noCameraPermissions || noGalleryPermissions
+                || selectedAlbumEntry != galleryAlbumEntry || isHidden) {
+            return null;
+        }
+        RecyclerView.ViewHolder holder = gridView.findViewHolderForAdapterPosition(0);
+        if (holder == null || !(holder.itemView instanceof PhotoAttachCameraCell)) return null;
+        PhotoAttachCameraCell tile = (PhotoAttachCameraCell) holder.itemView;
+        if (!tile.isAttachedToWindow() || !tile.isShown() || !gridView.getLocalVisibleRect(visible)) return null;
+
+        View sheet = parentAlert.getSheetContainer();
+        float gridX = gridView.getX() + getX() + sheet.getX() - parentAlert.getSafeInsetLeft();
+        float gridY = gridView.getY() + getY() + sheet.getY();
+        float left = gridX + tile.getX();
+        float top = gridY + tile.getY();
+        bounds.set(left, top, left + itemSize, top + itemSize * 2 + dp(GAP));
+        visibleBounds.set(bounds);
+        if (!visibleBounds.intersect(gridX + visible.left, gridY + visible.top,
+                gridX + visible.right, gridY + visible.bottom)) return null;
+
+        parentAlert.computeSheetMetrics();
+        AttachSheetMetrics metrics = parentAlert.getSheetMetrics();
+        float topClip = metrics.topFadeAlpha > 0 ? metrics.topFadeBottom : metrics.sheetTop;
+        float bottomClip = metrics.bottomFadeAlpha > 0 ? metrics.bottomFadeTop : metrics.containerHeight;
+        if (parentAlert.mentionContainer != null) {
+            if (parentAlert.mentionContainer.isReversed()) {
+                topClip = Math.max(topClip, parentAlert.mentionContainer.getY() + parentAlert.mentionContainer.clipTop());
+            }
+            bottomClip -= parentAlert.mentionContainer.clipBottom() - dp(6);
+        }
+        return visibleBounds.intersect(0, Math.max(0, sheet.getY() + topClip),
+                parentAlert.getContainer().getWidth(),
+                Math.min(parentAlert.getContainer().getHeight(), sheet.getY() + bottomClip)) ? tile : null;
+    }
+
+    private final class CameraCloseTransition {
+        private final app.nimarkogram.messenger.camera.BaseCameraView preview = cameraView;
+        private final ViewGroup root = parentAlert.getContainer();
+        private final int rootWidth = root.getWidth();
+        private final int rootHeight = root.getHeight();
+        private final int previewWidth = preview.getWidth();
+        private final int previewHeight = preview.getHeight();
+        private final float startX = preview.getX();
+        private final float startY = preview.getY();
+        private final float startScale = cameraPreviewScale;
+        private final float startAlpha = preview.getAlpha();
+        private final float startOpenProgress = cameraOpenProgress;
+        private final RectF startClip = new RectF();
+        private final RectF clip = new RectF();
+        private final RectF tileBounds = new RectF();
+        private final RectF tileVisibleBounds = new RectF();
+        private final RectF currentBounds = new RectF();
+        private final RectF currentVisibleBounds = new RectF();
+        private final Rect visible = new Rect();
+        private final PhotoAttachCameraCell tile;
+        private final float endScale;
+        private float x = startX;
+        private float y = startY;
+        private float lastProgress;
+        private float fadeFrom = -1f;
+
+        CameraCloseTransition(boolean opening) {
+            if (opening) {
+                getCameraOpeningClip(preview, startClip);
+                if (preview instanceof CameraViewInternal) {
+                    startClip.bottom = Math.min(startClip.bottom, getStockCameraOpeningClipBottom(preview));
+                }
+            } else {
+                startClip.set(0, 0, previewWidth, previewHeight);
+            }
+            clip.set(startClip);
+            tile = findCameraCloseTile(tileBounds, tileVisibleBounds, visible);
+            if (tile == null || previewWidth <= 0 || previewHeight <= 0) {
+                fadeFrom = 0f;
+                endScale = startScale;
+            } else {
+                endScale = getCameraPreviewScale(tileBounds.width(), tileBounds.height(), previewWidth, previewHeight);
+            }
+        }
+
+        void update(float progress) {
+            if (cameraCloseTransition != this || cameraView != preview) return;
+            cameraOpenProgress = startOpenProgress * (1f - progress);
+            if (fadeFrom < 0f && (root.getWidth() != rootWidth || root.getHeight() != rootHeight
+                    || preview.getWidth() != previewWidth || preview.getHeight() != previewHeight
+                    || findCameraCloseTile(currentBounds, currentVisibleBounds, visible) != tile
+                    || !sameCameraBounds(tileBounds, currentBounds)
+                    || !sameCameraBounds(tileVisibleBounds, currentVisibleBounds))) {
+                fadeFrom = lastProgress;
+            }
+            if (fadeFrom >= 0f) {
+                float remaining = fadeFrom < 1f ? (1f - progress) / (1f - fadeFrom) : 0f;
+                preview.setAlpha(startAlpha * remaining);
+            } else {
+                float endX = tileBounds.centerX() - previewWidth / 2f;
+                float endY = tileBounds.centerY() - previewHeight / 2f;
+                x = lerp(startX, endX, progress);
+                y = lerp(startY, endY, progress);
+                clip.set(
+                        lerp(startClip.left, tileVisibleBounds.left - endX, progress),
+                        lerp(startClip.top, tileVisibleBounds.top - endY, progress),
+                        lerp(startClip.right, tileVisibleBounds.right - endX, progress),
+                        lerp(startClip.bottom, tileVisibleBounds.bottom - endY, progress));
+                setCameraPreviewScale(lerp(startScale, endScale, progress));
+            }
+            preview.setTranslationX(x - preview.getLeft());
+            preview.setTranslationY(y - preview.getTop());
+            preview.invalidateOutline();
+            preview.invalidate();
+            lastProgress = progress;
+        }
+    }
+
+    private static boolean sameCameraBounds(RectF a, RectF b) {
+        return Math.abs(a.left - b.left) < 1f && Math.abs(a.top - b.top) < 1f
+                && Math.abs(a.right - b.right) < 1f && Math.abs(a.bottom - b.bottom) < 1f;
     }
 
     float animationClipTop;
@@ -3761,48 +3823,30 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         cameraOpenProgress = value;
         float startWidth = animateCameraValues[1];
         float startHeight = animateCameraValues[2];
-        boolean isPortrait = !parentAlert.isWindowLandscape();
         float endWidth = parentAlert.getContainer().getWidth();
         float endHeight = parentAlert.getContainer().getHeight();
 
         float fromX = cameraViewLocation[0];
         float fromY = cameraViewLocation[1];
-        float toX = 0;
-        float toY = additionCloseCameraY;
-
         int cameraViewW, cameraViewH;
         FrameLayout.LayoutParams layoutParams = (FrameLayout.LayoutParams) cameraView.getLayoutParams();
 
-        float textureStartHeight = cameraView.getTextureHeight(startWidth, startHeight);
-        float textureEndHeight = cameraView.getTextureHeight(endWidth, endHeight);
-
-        float fromScale = textureStartHeight / textureEndHeight;
-        float fromScaleY = startHeight / endHeight;
-        float fromScaleX = startWidth/ endWidth;
-
-        if (cameraExpanded) {
+        if (cameraExpanded && endWidth > 0 && endHeight > 0) {
             cameraViewW = (int) endWidth;
             cameraViewH = (int) endHeight;
-            final float s = fromScale * (1f - value) + value;
-            // PreviewView). Scale the whole BaseCameraView instead — visually
-            // the same effect since PreviewView fills its parent.
-            TextureView tv = cameraView.getTextureView();
-            if (tv != null) {
-                tv.setScaleX(s);
-                tv.setScaleY(s);
-            } else {
-                cameraView.setScaleX(s);
-                cameraView.setScaleY(s);
-            }
+            float fromScale = getCameraPreviewScale(startWidth, startHeight, endWidth, endHeight);
+            setCameraPreviewScale(lerp(fromScale, 1f, value));
 
+            float fromScaleX = startWidth / endWidth;
+            float fromScaleY = startHeight / endHeight;
             final float sX = fromScaleX * (1f - value) + value;
             final float sY = fromScaleY * (1f - value) + value;
 
             final float scaleOffsetY = (1 - sY) * endHeight / 2;
             final float scaleOffsetX =  (1 - sX) * endWidth / 2;
 
-            cameraView.setTranslationX(fromX * (1f - value) + toX * value - scaleOffsetX);
-            cameraView.setTranslationY(fromY * (1f - value) + toY * value - scaleOffsetY);
+            cameraView.setTranslationX(fromX * (1f - value) - scaleOffsetX);
+            cameraView.setTranslationY(fromY * (1f - value) - scaleOffsetY);
             animationClipTop = fromY * (1f - value) - cameraView.getTranslationY();
             animationClipBottom =  ((fromY + startHeight) * (1f - value) - cameraView.getTranslationY()) + endHeight * value;
 
@@ -3811,15 +3855,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         } else {
             cameraViewW = (int) startWidth;
             cameraViewH = (int) startHeight;
-            // BaseCameraView itself as a visual equivalent (no-op when scale=1).
-            TextureView tv2 = cameraView.getTextureView();
-            if (tv2 != null) {
-                tv2.setScaleX(1f);
-                tv2.setScaleY(1f);
-            } else {
-                cameraView.setScaleX(1f);
-                cameraView.setScaleY(1f);
-            }
+            setCameraPreviewScale(1f);
             animationClipTop = 0;
             animationClipBottom = endHeight;
             animationClipLeft = 0;
@@ -3836,6 +3872,37 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
         }
         cameraView.invalidateOutline();
         cameraView.invalidate();
+    }
+
+    private float getCameraPreviewScale(float width, float height, float fullWidth, float fullHeight) {
+        float fullTextureHeight = cameraView.getTextureHeight(fullWidth, fullHeight);
+        return fullTextureHeight > 0f ? cameraView.getTextureHeight(width, height) / fullTextureHeight : 1f;
+    }
+
+    private void setCameraPreviewScale(float scale) {
+        cameraPreviewScale = scale;
+        if (cameraView instanceof app.nimarkogram.messenger.camera.CameraXView) {
+            ((app.nimarkogram.messenger.camera.CameraXView) cameraView).setAttachmentPreviewScale(scale);
+        } else {
+            TextureView texture = cameraView.getTextureView();
+            if (texture != null) {
+                texture.setScaleX(scale);
+                texture.setScaleY(scale);
+            }
+        }
+    }
+
+    private void getCameraOpeningClip(View view, RectF clip) {
+        clip.set(animationClipLeft + cameraViewOffsetX * (1f - cameraOpenProgress),
+                Math.max(animationClipTop, getCameraFadeClipTop(view)),
+                animationClipRight, Math.min(animationClipBottom, getCameraFadeClipBottom(view)));
+    }
+
+    private float getStockCameraOpeningClipBottom(View view) {
+        float commentTop = parentAlert.getCommentTextViewTop() + parentAlert.getContainerView().getTranslationY()
+                - view.getTranslationY() - (parentAlert.mentionContainer != null ? parentAlert.mentionContainer.clipBottom() + dp(8) : 0);
+        return lerp(Math.min(Math.min(commentTop, view.getMeasuredHeight()), animationClipBottom),
+                view.getMeasuredHeight(), cameraOpenProgress);
     }
 
     private float getCameraFadeClipTop(View view) {
@@ -4601,8 +4668,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 shutterButton.setState(ShutterButton.State.DEFAULT, true);
             }
             requestingPermissions = false;
-            // the permission dialog returns and {@link #checkCamera(boolean)}
-            // runs again. Stock backend ignores the flag (rebind() is a no-op).
             needRebindCamera = true;
         }
     }
@@ -4875,7 +4940,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             if (cameraView != null && !isCameraXBackend()) {
                 CameraController.getInstance().stopPreview(cameraView.getCameraSessionObject());
             }
-            // stopPreview call needed.
         } catch (Exception e) {
             FileLog.e(e);
         }
@@ -5061,7 +5125,7 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
     @Override
     public boolean onDismiss() {
         cancelPendingPhotoViewerOpen();
-        if (cameraAnimation != null && closingCamera) {
+        if (cameraCloseTransition != null) {
             return true;
         }
         if (cameraOpened) {
@@ -5232,9 +5296,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
 
         public PhotoAttachAdapter(Context context, boolean camera) {
             mContext = context;
-            // NimarkoGram: same as outer constructor — force-disable the
-            // inline camera tile here too, otherwise the adapter still
-            // renders cell index 0 as a camera viewfinder when camera==true.
             needCamera = false;
         }
 
@@ -6081,8 +6142,6 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
             super(context, frontface, lazy);
         }
 
-        public boolean drawInDecoration;
-
         @Override
         protected void dispatchDraw(Canvas canvas) {
             if (AndroidUtilities.makingGlobalBlurBitmap) {
@@ -6094,22 +6153,18 @@ public class ChatAttachAlertPhotoLayout extends ChatAttachAlert.AttachAlertLayou
                 return;
             }
 
-            int maxY = (int) Math.min(parentAlert.getCommentTextViewTop() + parentAlert.getContainerView().getTranslationY() - getTranslationY() - (parentAlert.mentionContainer != null ? parentAlert.mentionContainer.clipBottom() + dp(8) : 0), getMeasuredHeight());
-            if ((cameraAnimation != null)) {
-                AndroidUtilities.rectTmp.set(
-                    animationClipLeft + cameraViewOffsetX * (1f - cameraOpenProgress),
-                    Math.max(animationClipTop, getCameraFadeClipTop(this)),
-                    animationClipRight,
-                    Math.min(lerp(Math.min(maxY, animationClipBottom), getMeasuredHeight(), cameraOpenProgress), getCameraFadeClipBottom(this))
-                );
-            } else if (cameraAnimation == null && !cameraOpened) {
-                AndroidUtilities.rectTmp.set(cameraViewOffsetX, cameraViewOffsetY, getMeasuredWidth(), Math.min(maxY, getMeasuredHeight()));
-                return;
+            final RectF clip;
+            if (cameraCloseTransition != null && cameraCloseTransition.preview == this) {
+                clip = cameraCloseTransition.clip;
+            } else if (cameraAnimation != null) {
+                clip = AndroidUtilities.rectTmp;
+                getCameraOpeningClip(this, clip);
+                clip.bottom = Math.min(clip.bottom, getStockCameraOpeningClipBottom(this));
             } else {
-                AndroidUtilities.rectTmp.set(0 , 0, getMeasuredWidth(), Math.min(maxY, getMeasuredHeight()));
+                return;
             }
             canvas.save();
-            canvas.clipRect(AndroidUtilities.rectTmp);
+            canvas.clipRect(clip);
             super.dispatchDraw(canvas);
             canvas.restore();
         }

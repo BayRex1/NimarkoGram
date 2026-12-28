@@ -21,6 +21,7 @@ import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
@@ -62,6 +63,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.LinearSmoothScroller;
 import androidx.recyclerview.widget.RecyclerView;
 
+import app.nimarkogram.messenger.AppConfig;
+import app.nimarkogram.messenger.icons.IconResources;
+import app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper;
 import app.nimarkogram.messenger.notifications.InAppNotifications;
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.Emoji;
@@ -246,7 +250,10 @@ public class FilterTabsView extends FrameLayout {
         private StaticLayout textLayout;
         private int textOffsetX;
         private String currentEmoticon;
-        private android.graphics.drawable.Drawable icon;
+        private Drawable icon;
+        private Resources iconResources;
+        private long iconGeneration;
+        private boolean shrinkIcon;
 
         public boolean animateChange;
         public float changeProgress;
@@ -263,15 +270,15 @@ public class FilterTabsView extends FrameLayout {
         float animateFromIconX;
         boolean animateIconX;
         private boolean animateIconChange;
-        private Drawable iconAnimateInDrawable;
         private Drawable iconAnimateOutDrawable;
 
         boolean animateTabCounter;
         int lastTabCount = -1;
+        private float lastCounterScale;
+        private float animateFromCounterScale;
         int animateFromTabCount;
-        StaticLayout inCounter;
-        StaticLayout outCounter;
-        StaticLayout stableCounter;
+        private CounterTextTransition countTransition;
+        private Path countClipPath;
 
         StaticLayout lastTitleLayout;
         CharSequence lastTitle;
@@ -289,9 +296,7 @@ public class FilterTabsView extends FrameLayout {
         private int lastTitleWidth;
         private int animateFromTitleWidth;
         private int lastCountWidth;
-        private float lastCounterWidth;
         private float animateFromCountWidth;
-        private float animateFromCounterWidth;
         private float lastTabWidth;
         private float animateFromTabWidth;
         private float lastWidth;
@@ -309,37 +314,58 @@ public class FilterTabsView extends FrameLayout {
         }
 
         private void ensureFolderIconDrawable() {
-            if (currentTab == null
-                    || getTabDisplayMode()
-                    == app.nimarkogram.messenger.AppConfig.TAB_TYPE_TEXT) {
+            if (currentTab == null || getTabDisplayMode() == AppConfig.TAB_TYPE_TEXT) {
                 currentEmoticon = null;
                 icon = null;
+                iconResources = null;
+                clearIconTransition();
                 return;
             }
 
-            final String wantedEmoticon = currentTab.getIconEmoticon();
-            if (TextUtils.equals(wantedEmoticon, currentEmoticon) && icon != null) {
+            String wantedEmoticon = currentTab.getIconEmoticon();
+            Resources resources = getContext().getResources();
+            IconResources pack = resources instanceof IconResources ? (IconResources) resources : null;
+            long generation = pack != null ? pack.getReplacementGeneration() : 0;
+            if (resources != iconResources || iconGeneration != generation) {
+                iconResources = resources;
+                iconGeneration = generation;
+                int selection = pack != null ? pack.getAppliedSelection() : AppConfig.ICON_REPLACE_NONE;
+                shrinkIcon = selection == AppConfig.ICON_REPLACE_LIQUID_GLASS || selection == AppConfig.ICON_REPLACE_PLUMPY;
+                clearIconTransition();
+            } else if (icon != null && TextUtils.equals(wantedEmoticon, currentEmoticon)) {
                 return;
             }
 
             currentEmoticon = wantedEmoticon;
-            icon = ContextCompat.getDrawable(
-                    getContext(),
-                    app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper
-                            .getTabIcon(wantedEmoticon)
-            );
-            if (icon != null) {
-                icon = icon.mutate();
-                final int size = app.nimarkogram.messenger.preferences.folders.helpers
-                        .FolderIconHelper.getIconWidth();
-                icon.setBounds(0, 0, size, size);
+            icon = loadFolderIcon(wantedEmoticon);
+        }
+
+        private Drawable loadFolderIcon(String emoticon) {
+            Drawable drawable = ContextCompat.getDrawable(getContext(), FolderIconHelper.getTabIcon(emoticon));
+            if (drawable != null) {
+                drawable = drawable.mutate();
+                int size = FolderIconHelper.getIconWidth();
+                drawable.setBounds(0, 0, size, size);
             }
+            return drawable;
+        }
+
+        private void drawIconLayer(Canvas canvas, Drawable drawable, float progress) {
+            int alpha = drawable.getAlpha();
+            drawable.setAlpha((int) (alpha * progress));
+            drawable.draw(canvas);
+            drawable.setAlpha(alpha);
+        }
+
+        private void clearIconTransition() {
+            animateIconChange = false;
+            iconAnimateOutDrawable = null;
         }
 
         public void setTab(Tab tab, int position) {
             currentTab = tab;
             currentPosition = position;
-            setContentDescription(tab.title);
+            setContentDescription(tab.realTitle);
             ensureFolderIconDrawable();
             final int tabMode = getTabDisplayMode();
             final int tabWidth = tab.getCellWidth();
@@ -374,21 +400,7 @@ public class FilterTabsView extends FrameLayout {
         protected void onDetachedFromWindow() {
             attached = false;
             super.onDetachedFromWindow();
-            animateChange = false;
-            animateTabCounter = false;
-            animateCounterChange = false;
-            animateTextChange = false;
-            animateTextX = false;
-            animateIconX = false;
-            animateIconChange = false;
-            animateTabWidth = false;
-            if (changeAnimator != null) {
-                changeAnimator.removeAllListeners();
-                changeAnimator.removeAllUpdateListeners();
-                changeAnimator.cancel();
-                changeAnimator = null;
-            }
-            invalidate();
+            clearTransitionParams();
             AnimatedEmojiSpan.release(this, textLayoutEmojis);
             AnimatedEmojiSpan.release(this, titleAnimateInLayoutEmojis);
             AnimatedEmojiSpan.release(this, titleAnimateOutLayoutEmojis);
@@ -399,6 +411,23 @@ public class FilterTabsView extends FrameLayout {
         protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
             int w = currentTab.getCellWidth();
             setMeasuredDimension(w, MeasureSpec.getSize(heightMeasureSpec));
+        }
+
+        private float counterSpace() {
+            return currentTab.counter > 0 ? 1f : currentTab.isDefault ? 0f : editingStartAnimationProgress;
+        }
+
+        private int contentWidth(int countWidth, float space) {
+            int width = currentTab.iconWidth + currentTab.titleWidth;
+            if (space > 0f) {
+                width += (currentTab.counter > 0 ? countWidth : (int) (dp(TAB_COUNTER_HEIGHT) * space)) + dp(-2 * space);
+            }
+            return width;
+        }
+
+        private float contentLeft(int contentWidth, float space, int mode) {
+            float centerOffset = (getMeasuredWidth() - contentWidth) / 2f;
+            return mode == AppConfig.TAB_TYPE_MIX ? centerOffset - dp(4) * space : centerOffset;
         }
 
         @SuppressLint("DrawAllocation")
@@ -496,16 +525,11 @@ public class FilterTabsView extends FrameLayout {
                 countWidth = (int) (countWidth + (dp(TAB_COUNTER_HEIGHT) - countWidth) * editingStartAnimationProgress);
             }
 
-            tabCounterVisible = (countWidth != 0 && !animateCounterRemove) ? (counterText != null ? 1.0f : editingStartAnimationProgress) : 0;
+            tabCounterVisible = counterSpace();
             int nmTabMode = getTabDisplayMode();
-            if (nmTabMode == app.nimarkogram.messenger.AppConfig.TAB_TYPE_ICON) {
-                tabWidth = currentTab.iconWidth + ((countWidth != 0 && !animateCounterRemove) ? countWidth + dp(-2 * (counterText != null ? 1.0f : editingStartAnimationProgress)) : 0);
-            } else if (nmTabMode == app.nimarkogram.messenger.AppConfig.TAB_TYPE_TEXT) {
-                tabWidth = currentTab.titleWidth + ((countWidth != 0 && !animateCounterRemove) ? countWidth + dp(-2 * (counterText != null ? 1.0f : editingStartAnimationProgress)) : 0);
-            } else {
-                tabWidth = currentTab.iconWidth + currentTab.titleWidth + ((countWidth != 0 && !animateCounterRemove) ? countWidth + dp(-2 * (counterText != null ? 1.0f : editingStartAnimationProgress)) : 0);
-            }
-            float textX = ((getMeasuredWidth() - tabWidth) / 2f) + currentTab.iconWidth - (countWidth != 0 && nmTabMode == app.nimarkogram.messenger.AppConfig.TAB_TYPE_MIX ? dp(4) : 0);
+            tabWidth = contentWidth(countWidth, tabCounterVisible);
+            float contentX = contentLeft(tabWidth, tabCounterVisible, nmTabMode);
+            float textX = contentX + currentTab.iconWidth;
             if (animateTextX) {
                 textX = textX * changeProgress + animateFromTextX * (1f - changeProgress);
             }
@@ -564,50 +588,33 @@ public class FilterTabsView extends FrameLayout {
                 }
             }
 
-            int iconX = 0;
+            float iconX = 0f;
             if (nmTabMode != app.nimarkogram.messenger.AppConfig.TAB_TYPE_TEXT) {
                 int emoticonSize = app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper.getIconWidth();
-                final boolean nmShrink = app.nimarkogram.messenger.AppConfig.iconReplacement == app.nimarkogram.messenger.AppConfig.ICON_REPLACE_PLUMPY
-                        || app.nimarkogram.messenger.AppConfig.iconReplacement == app.nimarkogram.messenger.AppConfig.ICON_REPLACE_LIQUID_GLASS;
                 ensureFolderIconDrawable();
                 if (icon != null) {
                     icon.setTint(textPaint.getColor());
-                    iconX = (int) (((getMeasuredWidth() - tabWidth) / 2f) - (countWidth != 0 && nmTabMode == app.nimarkogram.messenger.AppConfig.TAB_TYPE_MIX ? dp(4) : 0));
-                    if (animateIconX) {
-                        iconX = (int) (iconX * changeProgress + animateFromIconX * (1f - changeProgress));
-                    }
+                    iconX = animateIconX ? lerp(animateFromIconX, contentX, changeProgress) : contentX;
                     int iconY = (int) ((getMeasuredHeight() - emoticonSize) / 2f);
-                    if (animateIconChange) {
-                        if (iconAnimateOutDrawable != null) {
-                            canvas.save();
-                            canvas.translate(iconX, iconY);
-                            if (nmShrink) canvas.scale(0.8f, 0.8f, emoticonSize / 2f, emoticonSize / 2f);
-                            int alpha = iconAnimateOutDrawable.getAlpha();
-                            iconAnimateOutDrawable.setAlpha((int) (alpha * (1f - changeProgress)));
-                            iconAnimateOutDrawable.draw(canvas);
-                            canvas.restore();
-                            iconAnimateOutDrawable.setAlpha(alpha);
-                        }
-                        if (iconAnimateInDrawable != null) {
-                            canvas.save();
-                            canvas.translate(iconX, iconY);
-                            if (nmShrink) canvas.scale(0.8f, 0.8f, emoticonSize / 2f, emoticonSize / 2f);
-                            int alpha = iconAnimateInDrawable.getAlpha();
-                            iconAnimateInDrawable.setAlpha((int) (alpha * changeProgress));
-                            iconAnimateInDrawable.draw(canvas);
-                            canvas.restore();
-                            iconAnimateInDrawable.setAlpha(alpha);
-                        }
-                    } else {
-                        canvas.save();
-                        canvas.translate(iconX, iconY);
-                        if (nmShrink) canvas.scale(0.8f, 0.8f, emoticonSize / 2f, emoticonSize / 2f);
-                        icon.draw(canvas);
-                        canvas.restore();
+                    canvas.save();
+                    canvas.translate(iconX, iconY);
+                    if (shrinkIcon) {
+                        canvas.scale(0.8f, 0.8f, emoticonSize / 2f, emoticonSize / 2f);
                     }
+                    if (animateIconChange) {
+                        iconAnimateOutDrawable.setTint(textPaint.getColor());
+                        drawIconLayer(canvas, iconAnimateOutDrawable, 1f - changeProgress);
+                        drawIconLayer(canvas, icon, changeProgress);
+                    } else {
+                        icon.draw(canvas);
+                    }
+                    canvas.restore();
                 }
             }
 
+            float counterScale = tabCounterVisible > 0f ? 1f : 0f;
+            lastCounterScale = animateTabCounter
+                    ? lerp(animateFromCounterScale, counterScale, changeProgress) : counterScale;
             if (animateCounterEnter || counterText != null || showRemove && (isEditing || editingStartAnimationProgress != 0)) {
                 if (aBackgroundColorKey < 0) {
                     textCounterPaint.setColor(Theme.getColor(backgroundColorKey, resourcesProvider));
@@ -648,65 +655,30 @@ public class FilterTabsView extends FrameLayout {
                 }
 
                 float w = (animateCounterReplace && animateFromCountWidth != countWidth) ? animateFromCountWidth * (1f - changeProgress) + countWidth * changeProgress : countWidth;
-                if (animateCounterReplace) {
-                    counterWidth = animateFromCounterWidth * (1f - changeProgress) + counterWidth * changeProgress;
-                }
                 rect.set(x, countTop, x + w, countTop + dp(TAB_COUNTER_HEIGHT));
-                if (animateCounterEnter || animateCounterRemove) {
+                if (animateTabCounter && lastCounterScale < 1f) {
                     canvas.save();
-                    float s = animateCounterEnter ? changeProgress : 1f - changeProgress;
-                    canvas.scale(s, s, rect.centerX(), rect.centerY());
+                    canvas.scale(lastCounterScale, lastCounterScale, rect.centerX(), rect.centerY());
                 }
                 canvas.drawRoundRect(rect, 11.5f * AndroidUtilities.density, 11.5f * AndroidUtilities.density, counterPaint);
 
-                if (animateCounterReplace) {
-                    float y = countTop;
-                    if (inCounter != null) {
-                        y += (dp(TAB_COUNTER_HEIGHT) - (inCounter.getLineBottom(0) - inCounter.getLineTop(0))) / 2f;
-                    } else if (outCounter != null) {
-                        y += (dp(TAB_COUNTER_HEIGHT) - (outCounter.getLineBottom(0) - outCounter.getLineTop(0))) / 2f;
-                    } else if (stableCounter != null) {
-                        y += (dp(TAB_COUNTER_HEIGHT) - (stableCounter.getLineBottom(0) - stableCounter.getLineTop(0))) / 2f;
-                    }
-                    y -= dp(0.5f);
-
-                    float alpha = 1f;
+                if (counterText != null) {
                     if (showRemove) {
-                        alpha = (1.0f - editingStartAnimationProgress);
+                        textCounterPaint.setAlpha((int) (255 * (1f - editingStartAnimationProgress)));
                     }
-                    if (inCounter != null) {
+                    float baseline = countTop + dp(12.5f);
+                    if (animateCounterReplace && countTransition != null) {
                         canvas.save();
-                        textCounterPaint.setAlpha((int) (255 * alpha * changeProgress));
-                        canvas.translate(rect.left + (rect.width() - counterWidth) / 2, (1f - changeProgress) * dp(15) + y);
-                        inCounter.draw(canvas);
+                        if (countClipPath == null) countClipPath = new Path();
+                        CounterTextTransition.clipRoundRect(canvas, countClipPath, rect, 11.5f * AndroidUtilities.density);
+                        countTransition.draw(canvas, rect.centerX(), baseline, changeProgress, true);
                         canvas.restore();
-                    }
-                    if (outCounter != null) {
-                        canvas.save();
-                        textCounterPaint.setAlpha((int) (255 * alpha * (1f - changeProgress)));
-                        canvas.translate(rect.left + (rect.width() - counterWidth) / 2, changeProgress * -dp(15) + y);
-                        outCounter.draw(canvas);
-                        canvas.restore();
-                    }
-
-                    if (stableCounter != null) {
-                        canvas.save();
-                        textCounterPaint.setAlpha((int) (255 * alpha));
-                        canvas.translate(rect.left + (rect.width() - counterWidth) / 2, y);
-                        stableCounter.draw(canvas);
-                        canvas.restore();
-                    }
-                    textCounterPaint.setAlpha(255);
-                } else {
-                    if (counterText != null) {
-                        if (showRemove) {
-                            textCounterPaint.setAlpha((int) (255 * (1.0f - editingStartAnimationProgress)));
-                        }
-                        canvas.drawText(counterText, rect.left + (rect.width() - counterWidth) / 2, countTop + dp(12.5f), textCounterPaint);
+                    } else {
+                        canvas.drawText(counterText, rect.left + (rect.width() - counterWidth) / 2, baseline, textCounterPaint);
                     }
                 }
 
-                if (animateCounterEnter || animateCounterRemove) {
+                if (animateTabCounter && lastCounterScale < 1f) {
                     canvas.restore();
                 }
                 if (showRemove && (isEditing || editingStartAnimationProgress != 0)) {
@@ -724,12 +696,11 @@ public class FilterTabsView extends FrameLayout {
             lastEmoticon = currentEmoticon;
             lastTextX = textX;
             lastIconX = iconX;
-            lastTabCount = currentTab.counter;
+            lastTabCount = animateCounterRemove && lastCounterScale > 0f ? animateFromTabCount : currentTab.counter;
             lastTitleLayout = textLayout;
             lastTitle = currentText;
             lastTitleWidth = currentTab.titleWidth;
             lastCountWidth = countWidth;
-            lastCounterWidth = counterWidth;
             lastTabWidth = animateTabWidth ? lerp(animateFromTabWidth, tabWidth, changeProgress) : tabWidth;
             lastWidth = animateTabWidth ? lerp(animateFromWidth, getMeasuredWidth(), changeProgress) : getMeasuredWidth();
             lastAdditionalTabWidth = animateTabWidth
@@ -781,60 +752,36 @@ public class FilterTabsView extends FrameLayout {
 
         public boolean animateChange() {
             boolean changed = false;
-            if (currentTab.counter != lastTabCount) {
+            String counterText = currentTab.counter > 0 ? String.format("%d", currentTab.counter) : null;
+            if (currentTab.counter != lastTabCount || currentTab.counter > 0 && lastCounterScale < 1f) {
                 animateTabCounter = true;
                 animateFromTabCount = lastTabCount;
+                animateFromCounterScale = lastCounterScale;
                 animateFromCountWidth = lastCountWidth;
-                animateFromCounterWidth = lastCounterWidth;
-                if (animateFromTabCount > 0 && currentTab.counter > 0) {
-                    String oldStr = String.valueOf(animateFromTabCount);
-                    String newStr = String.valueOf(currentTab.counter);
-
-                    if (oldStr.length() == newStr.length()) {
-                        SpannableStringBuilder oldSpannableStr = new SpannableStringBuilder(oldStr);
-                        SpannableStringBuilder newSpannableStr = new SpannableStringBuilder(newStr);
-                        SpannableStringBuilder stableStr = new SpannableStringBuilder(newStr);
-                        for (int i = 0; i < oldStr.length(); i++) {
-                            if (oldStr.charAt(i) == newStr.charAt(i)) {
-                                oldSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                                newSpannableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                            } else {
-                                stableStr.setSpan(new EmptyStubSpan(), i, i + 1, 0);
-                            }
-                        }
-
-                        int countOldWidth = (int) Math.ceil(Theme.dialogs_countTextPaint.measureText(oldStr));
-                        outCounter = new StaticLayout(oldSpannableStr, textCounterPaint, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                        stableCounter = new StaticLayout(stableStr, textCounterPaint, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                        inCounter = new StaticLayout(newSpannableStr, textCounterPaint, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                    } else {
-                        int countOldWidth = (int) Math.ceil(Theme.dialogs_countTextPaint.measureText(oldStr));
-                        outCounter = new StaticLayout(oldStr, textCounterPaint, countOldWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                        int countNewWidth = (int) Math.ceil(Theme.dialogs_countTextPaint.measureText(newStr));
-                        inCounter = new StaticLayout(newStr, textCounterPaint, countNewWidth, Layout.Alignment.ALIGN_CENTER, 1.0f, 0.0f, false);
-                    }
+                countTransition = null;
+                if (animateFromTabCount > 0 && currentTab.counter > 0 && animateFromTabCount != currentTab.counter) {
+                    countTransition = new CounterTextTransition(
+                            CounterTextTransition.layout(String.format("%d", animateFromTabCount), textCounterPaint),
+                            CounterTextTransition.layout(counterText, textCounterPaint));
                 }
                 changed = true;
             }
 
             int countWidth;
-            String counterText = null;
-            if (currentTab.counter > 0) {
-                counterText = String.format("%d", currentTab.counter);
+            if (counterText != null) {
                 int counterWidth = (int) Math.ceil(textCounterPaint.measureText(counterText));
                 countWidth = Math.max(dp(TAB_COUNTER_HEIGHT - 10), counterWidth) + dp(10);
+                if (!currentTab.isDefault && editingStartAnimationProgress != 0) {
+                    countWidth = (int) (countWidth + (dp(TAB_COUNTER_HEIGHT) - countWidth) * editingStartAnimationProgress);
+                }
             } else {
                 countWidth = 0;
             }
             int nmTabModeAC = getTabDisplayMode();
-            int tabWidth;
-            if (nmTabModeAC != app.nimarkogram.messenger.AppConfig.TAB_TYPE_ICON) {
-                tabWidth = currentTab.iconWidth + currentTab.titleWidth + (countWidth != 0 ? countWidth + dp(-2 * (counterText != null ? 1.0f : editingStartAnimationProgress)) : 0);
-            } else {
-                tabWidth = currentTab.iconWidth + (countWidth != 0 ? countWidth + dp(-2 * (counterText != null ? 1.0f : editingStartAnimationProgress)) : 0);
-            }
-            float textX = (getMeasuredWidth() - tabWidth) / 2f + currentTab.iconWidth
-                    - (countWidth != 0 && nmTabModeAC == app.nimarkogram.messenger.AppConfig.TAB_TYPE_MIX ? dp(4) : 0);
+            float space = counterSpace();
+            int tabWidth = contentWidth(countWidth, space);
+            float contentX = contentLeft(tabWidth, space, nmTabModeAC);
+            float textX = contentX + currentTab.iconWidth;
 
             if (textX != lastTextX) {
                 animateTextX = true;
@@ -894,25 +841,16 @@ public class FilterTabsView extends FrameLayout {
             }
 
             if (nmTabModeAC != app.nimarkogram.messenger.AppConfig.TAB_TYPE_TEXT) {
-                int iconXNow = (int) ((getMeasuredWidth() - tabWidth) / 2f
-                        - (countWidth != 0 && nmTabModeAC == app.nimarkogram.messenger.AppConfig.TAB_TYPE_MIX ? dp(4) : 0));
-
-                if (iconXNow != lastIconX) {
+                if (contentX != lastIconX) {
                     animateIconX = true;
                     animateFromIconX = lastIconX;
                     changed = true;
                 }
 
                 if (currentTab != null && lastEmoticon != null && !TextUtils.equals(currentTab.getIconEmoticon(), lastEmoticon)) {
-                    int emoticonWidth = app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper.getIconWidth();
-                    android.graphics.Rect bounds = new android.graphics.Rect(0, 0, emoticonWidth, emoticonWidth);
-                    iconAnimateOutDrawable = androidx.core.content.ContextCompat.getDrawable(getContext(), app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper.getTabIcon(lastEmoticon)).mutate();
-                    iconAnimateInDrawable = androidx.core.content.ContextCompat.getDrawable(getContext(), app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper.getTabIcon(currentTab.getIconEmoticon())).mutate();
-                    iconAnimateOutDrawable.setBounds(bounds);
-                    iconAnimateInDrawable.setBounds(bounds);
-                    iconAnimateOutDrawable.setTint(textPaint.getColor());
-                    iconAnimateInDrawable.setTint(textPaint.getColor());
-                    animateIconChange = true;
+                    ensureFolderIconDrawable();
+                    iconAnimateOutDrawable = loadFolderIcon(lastEmoticon);
+                    animateIconChange = iconAnimateOutDrawable != null && icon != null;
                     changed = true;
                 }
             }
@@ -943,7 +881,7 @@ public class FilterTabsView extends FrameLayout {
             }
             if (currentTab != null) {
                 StringBuilder sb = new StringBuilder();
-                sb.append(currentTab.title);
+                sb.append(currentTab.realTitle);
                 int unread = currentTab != null ? currentTab.counter : 0;
                 if (unread > 0) {
                     sb.append("\n");
@@ -960,16 +898,26 @@ public class FilterTabsView extends FrameLayout {
             return super.performAccessibilityAction(action, arguments);
         }
 
+        private void cancelChangeAnimator() {
+            if (changeAnimator == null) return;
+            ValueAnimator previous = changeAnimator;
+            changeAnimator = null;
+            previous.removeAllUpdateListeners();
+            previous.removeAllListeners();
+            previous.cancel();
+        }
+
         public void clearTransitionParams() {
+            cancelChangeAnimator();
             animateChange = false;
             animateTabCounter = false;
+            countTransition = null;
             animateCounterChange = false;
             animateTextChange = false;
             animateTextX = false;
             animateIconX = false;
-            animateIconChange = false;
+            clearIconTransition();
             animateTabWidth = false;
-            changeAnimator = null;
             invalidate();
         }
 
@@ -1044,6 +992,7 @@ public class FilterTabsView extends FrameLayout {
 
     private int scrollingToChild = -1;
     private final GradientDrawable selectorDrawable;
+    private boolean selectorHadStroke;
     private float selectorCornerRadius;
 
     private int tabLineColorKey = Theme.key_actionBarTabLine;
@@ -1257,19 +1206,18 @@ public class FilterTabsView extends FrameLayout {
                 if (holder.itemView instanceof TabView) {
                     TabView tabView = (TabView) holder.itemView;
                     if (tabView.animateChange) {
-                        if (tabView.changeAnimator != null) {
-                            tabView.changeAnimator.removeAllListeners();
-                            tabView.changeAnimator.removeAllUpdateListeners();
-                            tabView.changeAnimator.cancel();
-                        }
+                        tabView.cancelChangeAnimator();
                         ValueAnimator valueAnimator = ValueAnimator.ofFloat(0, 1f);
                         valueAnimator.addUpdateListener(valueAnimator1 -> {
+                            if (tabView.changeAnimator != valueAnimator1) return;
                             tabView.changeProgress = (float) valueAnimator1.getAnimatedValue();
                             tabView.invalidate();
                         });
                         valueAnimator.addListener(new AnimatorListenerAdapter() {
                             @Override
                             public void onAnimationEnd(Animator animation) {
+                                if (tabView.changeAnimator != animation) return;
+                                tabView.changeAnimator = null;
                                 tabView.clearTransitionParams();
                             }
                         });
@@ -1997,6 +1945,10 @@ public class FilterTabsView extends FrameLayout {
         return true;
     }
 
+    protected float getSelectorStrokeProgress() {
+        return app.nimarkogram.messenger.AppConfig.tabStyleStroke ? 1f : 0f;
+    }
+
     private void drawSelector(Canvas canvas) {
         drawSelector(canvas, -Float.MAX_VALUE, Float.MAX_VALUE);
     }
@@ -2056,9 +2008,18 @@ public class FilterTabsView extends FrameLayout {
                 counterVisible = tabView.tabCounterVisible;
             }
         }
-        if (app.nimarkogram.messenger.AppConfig.tabStyleStroke) {
-            selectorDrawable.setStroke(AndroidUtilities.dp(1), Theme.getColor(activeTextColorKey, resourcesProvider));
-            selectorDrawable.setColor(ColorUtils.setAlphaComponent(Theme.getColor(tabLineColorKey, resourcesProvider), 50));
+        float strokeProgress = getSelectorStrokeProgress();
+        if (strokeProgress > 0f) {
+            selectorDrawable.setStroke(AndroidUtilities.dp(1), Theme.multAlpha(Theme.getColor(activeTextColorKey, resourcesProvider), strokeProgress));
+            selectorDrawable.setColor(ColorUtils.setAlphaComponent(Theme.getColor(tabLineColorKey, resourcesProvider),
+                    Math.round(31 + 19 * strokeProgress)));
+            selectorHadStroke = true;
+        } else if (selectorHadStroke) {
+            selectorHadStroke = false;
+            selectorDrawable.setStroke(0, android.graphics.Color.TRANSPARENT);
+            int color = Theme.getColor(tabLineColorKey, resourcesProvider);
+            selectorDrawable.setColor(aTabLineColorKey < 0 ? color : ColorUtils.blendARGB(
+                    color, Theme.getColor(aTabLineColorKey, resourcesProvider), animationValue));
         }
         if (indicatorWidth != 0) {
 
@@ -2081,7 +2042,7 @@ public class FilterTabsView extends FrameLayout {
             canvas.translate(translation, offsetY);
             canvas.scale(scale, 1f, pivot, listView.getPivotY());
             selectorDrawable.setBounds(left, y, right, y + dp(28));
-            if (!app.nimarkogram.messenger.AppConfig.tabStyleStroke) selectorDrawable.setAlpha(31);
+            if (strokeProgress == 0f) selectorDrawable.setAlpha(31);
             selectorDrawable.draw(canvas);
             canvas.restore();
         }
@@ -2530,6 +2491,9 @@ public class FilterTabsView extends FrameLayout {
             }
         }
         if (changed) {
+            if (invalidated && getMeasuredWidth() > 0) {
+                updateTabsLayoutForWidth(getTabsAvailableWidth(getMeasuredWidth()));
+            }
             setItemAnimatorIfChanged(animated && isLaidOut() ? itemAnimator : null);
             adapter.notifyDataSetChanged();
         }

@@ -57,7 +57,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
     private final AtomicLong nextId = new AtomicLong();
     private final Semaphore calls = new Semaphore(ALL_CALLS);
     private Context context;
-    private boolean kept, foreground = true;
+    private boolean kept, foreground = true, accountReady;
     private int nextProcess, spareFailures;
     private long spareRetryAt;
     private long settledAt;
@@ -67,44 +67,14 @@ final class WidgetRemoteEngine extends WidgetEngine {
     private volatile String unsupported;
     private boolean libraryChecked;
 
-    static volatile int debugMaxProcesses = -1;
-    static volatile boolean debugForked = true;
-    static volatile boolean debugNoSpare;
-    private volatile boolean debugNoFilter;
-
-    void debugNoFilter(boolean noFilter) {
-        if (debugNoFilter == noFilter) return;
-        debugNoFilter = noFilter;
-        unsupported = null;
-        debugDrop();
+    private boolean shouldKeepSpare() {
+        return kept && foreground && accountReady;
     }
 
     private WidgetRemoteEngine() {}
 
-    void debugDrop() {
-        ArrayList<EngineProcess> all;
-        synchronized (lock) {
-            all = new ArrayList<>(processes);
-        }
-        for (EngineProcess process : all) lost(process, null);
-    }
-
-    int debugProcessOf(long session) {
-        Client client = clients.get(session);
-        return client == null || client.process.closed ? 0 : client.process.id;
-    }
-
-    String debugState() {
-        synchronized (lock) {
-            return processes.size() + " processes (" + spares.size() + " spare), " + clients.size() + " sessions"
-                    + (forked ? ", app zygote" : "");
-        }
-    }
-
     private int maxProcesses() {
         if (Build.VERSION.SDK_INT < 29) return 1;
-        int debug = debugMaxProcesses;
-        if (debug >= 0) return Math.max(1, Math.min(PROCESSES_LIMIT, debug));
         if (lowRam == null && context != null) {
             ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
             lowRam = manager != null && manager.isLowRamDevice();
@@ -119,18 +89,30 @@ final class WidgetRemoteEngine extends WidgetEngine {
     }
 
     void prewarm(Context context) {
+        boolean hasAccount = UserConfig.getActivatedAccountsCount() > 0;
         synchronized (lock) {
             if (this.context == null) this.context = context.getApplicationContext();
             kept = true;
             foreground = true;
             main.removeCallbacks(trim);
-            topUp();
+            accountReady = hasAccount;
+            if (accountReady) {
+                topUp();
+            } else {
+                main.removeCallbacks(refill);
+                expectUntil = 0;
+                for (EngineProcess process : new ArrayList<>(processes)) {
+                    if (process.live == 0) close(process);
+                }
+            }
         }
     }
 
     void expect() {
+        boolean hasAccount = UserConfig.getActivatedAccountsCount() > 0;
         synchronized (lock) {
-            if (!kept || !foreground || maxProcesses() <= 1) return;
+            accountReady = hasAccount;
+            if (!shouldKeepSpare() || maxProcesses() <= 1) return;
             long now = SystemClock.elapsedRealtime();
             if (now >= expectUntil) expected = 1;
             expected = Math.min(1 + EXTRA_SPARES, expected + 1);
@@ -176,9 +158,17 @@ final class WidgetRemoteEngine extends WidgetEngine {
         long key;
         volatile int pid;
         final long startedAt = SystemClock.uptimeMillis();
+        final Runnable bindTimeout = () -> {
+            synchronized (lock) {
+                if (closed || engine != null || used || live != 0) return;
+                spareFailures = SPARE_FAILURES;
+                spareRetryAt = SystemClock.elapsedRealtime() + SPARE_RETRY_MS;
+                close(this);
+            }
+        };
         final Runnable idle = () -> {
             synchronized (lock) {
-                if (closed || live > 0 || maxProcesses() <= 1 && kept && foreground) return;
+                if (closed || live > 0 || maxProcesses() <= 1 && shouldKeepSpare()) return;
                 close(this);
                 topUp();
             }
@@ -215,6 +205,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
                     return;
                 }
                 engine = connected;
+                main.removeCallbacks(bindTimeout);
                 if (BuildVars.LOGS_ENABLED)
                     android.util.Log.d("WidgetEngine", "process " + id + " up in " + (SystemClock.uptimeMillis() - startedAt) + " ms"
                             + (fromZygote ? " (app zygote)" : ""));
@@ -252,13 +243,12 @@ final class WidgetRemoteEngine extends WidgetEngine {
     private EngineProcess start(boolean warm) {
         checkLibrary();
         if (unsupported != null) throw new IllegalStateException(unsupported);
-        boolean zygote = forked && debugForked;
+        boolean zygote = forked;
         boolean shared = maxProcesses() <= 1;
         EngineProcess created = new EngineProcess(++nextProcess, zygote, shared);
         created.warm = warm;
         Intent intent = new Intent(context, zygote ? WidgetEngineService.Forked.class : WidgetEngineService.class);
         intent.putExtra(WidgetEngineService.EXTRA_SHARED, shared);
-        if (BuildVars.DEBUG_PRIVATE_VERSION && debugNoFilter) intent.putExtra("noFilter", true);
         int flags = Context.BIND_AUTO_CREATE | Context.BIND_IMPORTANT;
         boolean bound;
         try {
@@ -283,6 +273,9 @@ final class WidgetRemoteEngine extends WidgetEngine {
             throw new IllegalStateException("Widget engine service is unavailable");
         }
         processes.add(created);
+        if (warm && created.engine == null && !created.closed) {
+            main.postDelayed(created.bindTimeout, BIND_TIMEOUT_MS);
+        }
         return created;
     }
 
@@ -311,7 +304,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
     }
 
     private void topUp() {
-        if (context == null || !kept || !foreground || debugNoSpare) return;
+        if (context == null || !shouldKeepSpare()) return;
         checkLibrary();
         if (unsupported != null) return;
         int max = maxProcesses();
@@ -412,6 +405,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
             }
         }
         main.removeCallbacks(process.idle);
+        main.removeCallbacks(process.bindTimeout);
         if (!process.used) process.key = key;
         else if (process.key != key) process.key = 0;
         process.used = true;
@@ -450,7 +444,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
         lock.notifyAll();
         main.removeCallbacks(process.idle);
         if (maxProcesses() <= 1) {
-            if (!(kept && foreground)) main.postDelayed(process.idle, IDLE_UNBIND_MS);
+            if (!shouldKeepSpare()) main.postDelayed(process.idle, IDLE_UNBIND_MS);
         } else if (process.key != 0) {
             main.postDelayed(process.idle, REUSE_MS);
         } else {
@@ -467,6 +461,7 @@ final class WidgetRemoteEngine extends WidgetEngine {
         processes.remove(process);
         spares.remove(process);
         main.removeCallbacks(process.idle);
+        main.removeCallbacks(process.bindTimeout);
         try {
             context.unbindService(process);
         } catch (RuntimeException ignored) {
@@ -573,7 +568,6 @@ final class WidgetRemoteEngine extends WidgetEngine {
         main.postDelayed(stuck, CREATE_TIMEOUT_MS);
         long nativeId;
         try {
-            if (BuildVars.DEBUG_PRIVATE_VERSION) engine.debug(conformance, false, limits);
             nativeId = engine.create(utf8(html), utf8(theme), width, density, cpuMultiplier, utf8(locale),
                     utf8(storage), utf8(sdk), utf8(stoppedLabel), visible, client);
         } catch (Exception error) {

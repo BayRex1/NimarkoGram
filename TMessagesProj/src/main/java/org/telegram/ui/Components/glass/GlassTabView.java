@@ -13,6 +13,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
@@ -55,6 +56,7 @@ import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.AnimatedTextView;
 import org.telegram.ui.Components.AvatarDrawable;
 import org.telegram.ui.Components.BackupImageView;
+import org.telegram.ui.Components.CounterTextTransition;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.Premium.PremiumGradient;
@@ -73,6 +75,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private final RLottieImageView imageView;
     private BackupImageView backupImageView;
     private Theme.ResourcesProvider resourcesProvider;
+    private final Path counterClipPath = new Path();
     private final Paint paintCounterBackground = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final AnimatedTextView.AnimatedTextDrawable counter;
 
@@ -95,6 +98,16 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     private TLRPC.TL_attachMenuBot tabAnimationBot;
 
     private final TextPaint defaultTextPaint;
+    private android.graphics.Typeface navigationSelectedTypeface;
+
+    public void useNavigationLabel() {
+        android.graphics.Typeface face = defaultTextPaint.getTypeface();
+        navigationSelectedTypeface = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? android.graphics.Typeface.create(face, 700, false)
+                : android.graphics.Typeface.create(face, android.graphics.Typeface.BOLD);
+        textView.setPadding(dp(6), 0, dp(6), 0);
+        if (newsLabel != null) newsLabel.setPadding(dp(6), 0, dp(6), 0);
+    }
 
     public GlassTabView(@NonNull Context context) {
         super(context);
@@ -115,6 +128,8 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         counter.setGravity(Gravity.CENTER);
         counter.setTextColor(Color.WHITE);
         counter.setTextSize(dp(10));
+        counter.ignoreRTL = true;
+        counter.setOverrideFullWidth(AndroidUtilities.displaySize.x);
     }
 
     private TextView createLabel() {
@@ -131,6 +146,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
     public void setSourceLabels(String feed, String news) {
         if (newsLabel == null) {
             newsLabel = createLabel();
+            if (navigationSelectedTypeface != null) newsLabel.setPadding(dp(6), 0, dp(6), 0);
             newsLabel.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             textView.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             newsLabel.setTypeface(textView.getTypeface());
@@ -244,10 +260,18 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             canvas.save();
 
             final float gap = dpf2(1.33f);
-            final float cx = viewWidth / 2f + dpf2(11);
             final float cy = dpf2(10);
             final float height = dpf2(16);
             final float width = Math.max(height, counter.getCurrentWidth() + dp(8));
+            final float center = viewWidth / 2f;
+            float cx = center + dpf2(11);
+            float badgeScale = 1f;
+            if (navigationSelectedTypeface != null || cx + width / 2f + gap > viewWidth) {
+                float room = Math.max(0, viewWidth - dp(2));
+                badgeScale = Math.min(1f, room / (width + gap * 2f));
+                float inset = (width / 2f + gap) * badgeScale + dp(1);
+                cx = Math.max(center, Math.min(cx, viewWidth - inset));
+            }
             final float rOuter = dpf2(9.333f);
             final float rInner = dpf2(8f);
             tmpRectF.set(
@@ -257,7 +281,7 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
                     cy + height / 2f + gap
             );
 
-            canvas.scale(hasCounter, hasCounter, cx, cy);
+            canvas.scale(hasCounter * badgeScale, hasCounter * badgeScale, cx, cy);
             canvas.drawRoundRect(tmpRectF, rOuter, rOuter, Theme.PAINT_CLEAR);
             tmpRectF.inset(gap, gap);
 
@@ -275,6 +299,9 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
             } else {
                 paintCounterBackground.setColor(ColorUtils.blendARGB(Theme.getColor(Theme.key_telegram_color), Theme.getColor(Theme.key_fill_RedNormal), isHasCounterErrorAnimator.getFloatValue()));
                 canvas.drawRoundRect(tmpRectF, rInner, rInner, paintCounterBackground);
+                if (counter.isAnimating()) {
+                    CounterTextTransition.clipRoundRect(canvas, counterClipPath, tmpRectF, rInner);
+                }
                 counter.setBounds(tmpRectF);
                 counter.draw(canvas);
             }
@@ -288,9 +315,24 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
 
     private Drawable premiumStarDrawable;
 
+    @Override
+    protected boolean verifyDrawable(@NonNull Drawable who) {
+        return who == counter || super.verifyDrawable(who);
+    }
+
+    @Override
+    public void onFactorChangeFinished(int id, float finalFactor, FactorAnimator callee) {
+        if (id == ANIMATOR_ID_COUNTER_VISIBLE && finalFactor == 0f && !isHasCounterAnimator.getValue()) {
+            counter.setText(null, false);
+        }
+    }
+
     public void setCounter(String text, boolean isError, boolean animated) {
-        counter.setText(text, animated);
-        isHasCounterAnimator.setValue(!TextUtils.isEmpty(text), animated);
+        boolean visible = !TextUtils.isEmpty(text);
+        if (visible) {
+            counter.setText(text, animated && isHasCounterAnimator.getFloatValue() > 0f);
+        }
+        isHasCounterAnimator.setValue(visible, animated);
         isHasCounterErrorAnimator.setValue(isError, animated);
     }
 
@@ -308,7 +350,9 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         super.setSelected(selected);
         checkPlayAnimation(animateSelection);
 
-        textView.setTypeface(selected ? AndroidUtilities.getTypeface(AndroidUtilities.TYPEFACE_ROBOTO_EXTRA_BOLD) : AndroidUtilities.bold());
+        android.graphics.Typeface selectedFace = navigationSelectedTypeface != null
+                ? navigationSelectedTypeface : AndroidUtilities.getTypeface(AndroidUtilities.TYPEFACE_ROBOTO_EXTRA_BOLD);
+        textView.setTypeface(selected ? selectedFace : AndroidUtilities.bold());
         if (newsLabel != null) newsLabel.setTypeface(textView.getTypeface());
         if (changed && selected && animated) {
             sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
@@ -763,6 +807,38 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         }
     }
 
+    private float organizerTextSize(float sp) {
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics());
+    }
+
+    public void setOrganizerTextSize(float sp) {
+        float px = organizerTextSize(sp);
+        if (textView.getTextSize() == px && (newsLabel == null || newsLabel.getTextSize() == px)) return;
+        textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
+        if (newsLabel != null) newsLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
+    }
+
+    public float measureOrganizerTextWidth(float sp, boolean allowWrap) {
+        if (scaledTextPaint == null) scaledTextPaint = new TextPaint();
+        scaledTextPaint.set(textView.getPaint());
+        scaledTextPaint.setTextSize(organizerTextSize(sp));
+        if (!allowWrap) return measureLabelWidth(scaledTextPaint);
+        float width = longestWord(textView.getText());
+        return newsLabel == null ? width : Math.max(width, longestWord(newsLabel.getText()));
+    }
+
+    private float longestWord(CharSequence label) {
+        float width = 0f;
+        int start = 0;
+        for (int i = 0; i <= label.length(); i++) {
+            if (i == label.length() || Character.isWhitespace(label.charAt(i))) {
+                if (start < i) width = Math.max(width, scaledTextPaint.measureText(label, start, i));
+                start = i + 1;
+            }
+        }
+        return width;
+    }
+
     public int measureOrganizerTitleBottom(int width) {
         final int primaryBottom = measureOrganizerLabelBottom(textView, width);
         return newsLabel == null ? primaryBottom : Math.max(primaryBottom, measureOrganizerLabelBottom(newsLabel, width));
@@ -858,13 +934,22 @@ public class GlassTabView extends FrameLayout implements MainTabsLayout.Tab, Fac
         if (scaledTextPaint == null) {
             scaledTextPaint = new TextPaint(defaultTextPaint);
         }
+        if (navigationSelectedTypeface != null) {
+            if (textView.getVisibility() == GONE) return 0f;
+            scaledTextPaint.setTextSize(textSizeDp * getResources().getDisplayMetrics().density);
+            scaledTextPaint.setTypeface(defaultTextPaint.getTypeface());
+            float normal = measureLabelWidth(scaledTextPaint);
+            scaledTextPaint.setTypeface(navigationSelectedTypeface);
+            return Math.max(normal, measureLabelWidth(scaledTextPaint));
+        }
         scaledTextPaint.setTextSize(dp(textSizeDp));
         return measureLabelWidth(scaledTextPaint);
     }
 
     @Override
     public void setTextSizeDp(float textSizeDp) {
-        final float px = dp(textSizeDp);
+        final float px = navigationSelectedTypeface != null
+                ? textSizeDp * getResources().getDisplayMetrics().density : dp(textSizeDp);
         if (textView.getTextSize() != px) {
             textView.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);
             if (newsLabel != null) newsLabel.setTextSize(TypedValue.COMPLEX_UNIT_DIP, textSizeDp);

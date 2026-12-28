@@ -1,7 +1,11 @@
+/* Modifications Copyright (C) 2026 Ettacent */
+
 package org.telegram.ui.Components.spoilers;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.Shader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -19,9 +23,11 @@ import androidx.annotation.NonNull;
 
 import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.LiteMode;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
+import org.telegram.messenger.utils.Choreographer60FpsContent;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -66,10 +72,9 @@ public class SpoilerEffect2 {
         SpoilerEffect2 e = instance.get(type);
         if (e == null) {
             final int sz = getSize();
-            if (rootView == null) {
-                return null;
-            }
-            instance.put(type, e = new SpoilerEffect2(type, makeTextureViewContainer(rootView), sz, sz));
+            final boolean useBitmap = !AndroidUtilities.supportsTransformFeedback();
+            if (rootView == null && !useBitmap) return null;
+            instance.put(type, e = new SpoilerEffect2(type, useBitmap ? null : makeTextureViewContainer(rootView), sz, sz));
         }
         e.attach(view);
         return e;
@@ -87,17 +92,27 @@ public class SpoilerEffect2 {
         return (ViewGroup) rootView;
     }
 
+    private static boolean appPaused;
+    private static int pausedTypes;
+
+    private static boolean isBitmapPaused(int type) {
+        return appPaused || (pausedTypes & (1 << type)) != 0;
+    }
+
     public static void pause(boolean pause) {
+        appPaused = pause;
         if (instance == null) return;
         for (SpoilerEffect2 s : instance.values()) {
-            if (s.thread != null) s.thread.pause(pause);
+            s.setPaused(pause);
         }
     }
 
     public static void pause(int type, boolean pause) {
+        if (pause) pausedTypes |= 1 << type;
+        else pausedTypes &= ~(1 << type);
         if (instance == null) return;
         for (SpoilerEffect2 s : instance.values()) {
-            if (s.type == type && s.thread != null) s.thread.pause(pause);
+            if (s.type == type) s.setPaused(pause);
         }
     }
 
@@ -127,6 +142,8 @@ public class SpoilerEffect2 {
 
     private final ViewGroup textureViewContainer;
     private final TextureView textureView;
+    private final Paint bitmapPaint;
+    private boolean bitmapPaused;
     private SpoilerThread thread;
     private int width, height;
     public boolean destroyed;
@@ -166,6 +183,15 @@ public class SpoilerEffect2 {
         }
     }
 
+    private void setPaused(boolean pause) {
+        if (thread != null) thread.pause(pause);
+        if (bitmapPaint != null && bitmapPaused != isBitmapPaused(type)) {
+            bitmapPaused = isBitmapPaused(type);
+            bitmapPaint.setShader(null);
+            if (!bitmapPaused) invalidate();
+        }
+    }
+
     public void invalidate() {
         for (int i = 0; i < holders.size(); ++i) {
             holders.get(i).invalidate();
@@ -192,6 +218,26 @@ public class SpoilerEffect2 {
 
     public void draw(Canvas canvas, View view, int w, int h, float alpha, boolean toBitmap) {
         if (canvas == null || view == null) {
+            return;
+        }
+        if (bitmapPaint != null) {
+            if (destroyed || w <= 0 || h <= 0 || alpha <= 0f) return;
+            final SpoilerEffectBitmapFactory factory = SpoilerEffectBitmapFactory.getInstance();
+            if (!bitmapPaused) {
+                bitmapPaint.setShader(factory.getPaint().getShader());
+            } else if (bitmapPaint.getShader() == null) {
+                final Bitmap tile = Bitmap.createBitmap(factory.size, factory.size, Bitmap.Config.ALPHA_8);
+                bitmapPaint.setShader(factory.getPaint().getShader());
+                bitmapPaint.setAlpha(255);
+                new Canvas(tile).drawRect(0, 0, factory.size, factory.size, bitmapPaint);
+                bitmapPaint.setShader(new BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+            }
+            bitmapPaint.setAlpha(Math.round(Math.min(1f, alpha) * 255f));
+            canvas.drawRect(0, 0, w, h, bitmapPaint);
+            if (!bitmapPaused && !toBitmap && LiteMode.isEnabled(LiteMode.FLAG_CHAT_SPOILER)) {
+                factory.checkUpdate();
+                Choreographer60FpsContent.getInstance().postInvalidateView(view);
+            }
             return;
         }
         canvas.save();
@@ -230,11 +276,13 @@ public class SpoilerEffect2 {
 
     private void destroy() {
         destroyed = true;
-        instance = null;
+        if (instance != null && instance.get(type) == this) {
+            instance.remove(type);
+        }
         if (thread != null) {
             thread.halt();
-            thread = null;
         }
+        if (textureViewContainer == null) return;
         textureViewContainer.removeView(textureView);
         if (textureViewContainer.getParent() instanceof ViewGroup) {
             ViewGroup rootView = (ViewGroup) textureViewContainer.getParent();
@@ -252,6 +300,14 @@ public class SpoilerEffect2 {
         this.height = height;
 
         textureViewContainer = container;
+        if (container == null) {
+            textureView = null;
+            bitmapPaused = isBitmapPaused(type);
+            bitmapPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+            bitmapPaint.setColor(Color.WHITE);
+            return;
+        }
+        bitmapPaint = null;
         textureView = new TextureView(textureViewContainer.getContext()) {
             @Override
             protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
@@ -276,11 +332,12 @@ public class SpoilerEffect2 {
 
             @Override
             public boolean onSurfaceTextureDestroyed(@NonNull SurfaceTexture surface) {
-                if (thread != null) {
-                    thread.halt();
-                    thread = null;
+                if (thread == null || thread.surfaceTexture != surface) {
+                    return true;
                 }
-                return true;
+                SpoilerThread owner = thread;
+                thread = null;
+                return owner.detachSurface();
             }
 
             @Override
@@ -298,12 +355,15 @@ public class SpoilerEffect2 {
         }
         this.width = w;
         this.height = h;
-        textureView.requestLayout();
+        if (textureView != null) textureView.requestLayout();
     }
 
     private class SpoilerThread extends Thread {
         private volatile boolean running = true;
-        private volatile boolean paused = false;
+        private final Object pauseLock = new Object();
+        private boolean paused;
+        private boolean releaseSurface;
+        private boolean stopped;
 
         private final Runnable invalidate;
         private final SurfaceTexture surfaceTexture;
@@ -334,16 +394,52 @@ public class SpoilerEffect2 {
         }
 
         public void halt() {
-            running = false;
+            synchronized (pauseLock) {
+                running = false;
+                pauseLock.notifyAll();
+            }
+        }
+
+        public boolean detachSurface() {
+            synchronized (pauseLock) {
+                halt();
+                releaseSurface = !stopped;
+                return stopped;
+            }
         }
 
         public void pause(boolean paused) {
-            this.paused = paused;
+            synchronized (pauseLock) {
+                this.paused = paused;
+                pauseLock.notifyAll();
+            }
         }
 
         @Override
         public void run() {
-            init();
+            try {
+                if (running) {
+                    init();
+                }
+                drawFrames();
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } finally {
+                try {
+                    die();
+                } finally {
+                    AndroidUtilities.cancelRunOnUIThread(invalidate);
+                    synchronized (pauseLock) {
+                        stopped = true;
+                        if (releaseSurface) {
+                            surfaceTexture.release();
+                        }
+                    }
+                }
+            }
+        }
+
+        private void drawFrames() throws InterruptedException {
             long lastTime = System.nanoTime();
             while (running) {
                 final long now = System.nanoTime();
@@ -352,20 +448,21 @@ public class SpoilerEffect2 {
 
                 if (dt < MIN_DELTA) {
                     double wait = MIN_DELTA - dt;
-                    try {
-                        long milli = (long) (wait * 1000L);
-                        int nano = (int) ((wait - milli / 1000.) * 1_000_000_000);
-                        sleep(milli, nano);
-                    } catch (Exception ignore) {}
+                    long milli = (long) (wait * 1000L);
+                    int nano = (int) ((wait - milli / 1000.) * 1_000_000_000);
+                    sleep(milli, nano);
                     dt = MIN_DELTA;
                 } else if (dt > MAX_DELTA) {
                     dt = MAX_DELTA;
                 }
 
-                while (paused) {
-                    try {
-                        sleep(1000);
-                    } catch (Exception ignore) {}
+                synchronized (pauseLock) {
+                    while (running && paused) {
+                        pauseLock.wait();
+                    }
+                    if (!running) {
+                        break;
+                    }
                 }
 
                 checkResize();
@@ -374,7 +471,6 @@ public class SpoilerEffect2 {
                 AndroidUtilities.cancelRunOnUIThread(this.invalidate);
                 AndroidUtilities.runOnUIThread(this.invalidate);
             }
-            die();
         }
 
         private EGL10 egl;
@@ -406,6 +502,7 @@ public class SpoilerEffect2 {
             }
             int[] version = new int[2];
             if (!egl.eglInitialize(eglDisplay, version)) {
+                eglDisplay = null;
                 running = false;
                 return;
             }
@@ -420,7 +517,8 @@ public class SpoilerEffect2 {
             };
             EGLConfig[] eglConfigs = new EGLConfig[1];
             int[] numConfigs = new int[1];
-            if (!egl.eglChooseConfig(eglDisplay, configAttributes, eglConfigs, 1, numConfigs)) {
+            if (!egl.eglChooseConfig(eglDisplay, configAttributes, eglConfigs, 1, numConfigs)
+                    || numConfigs[0] == 0 || eglConfigs[0] == null) {
                 running = false;
                 return;
             }
@@ -431,13 +529,13 @@ public class SpoilerEffect2 {
                 EGL14.EGL_NONE
             };
             eglContext = egl.eglCreateContext(eglDisplay, eglConfig, EGL10.EGL_NO_CONTEXT, contextAttributes);
-            if (eglContext == null) {
+            if (eglContext == null || eglContext == EGL10.EGL_NO_CONTEXT) {
                 running = false;
                 return;
             }
 
             eglSurface = egl.eglCreateWindowSurface(eglDisplay, eglConfig, surfaceTexture, null);
-            if (eglSurface == null) {
+            if (eglSurface == null || eglSurface == EGL10.EGL_NO_SURFACE) {
                 running = false;
                 return;
             }
@@ -571,14 +669,21 @@ public class SpoilerEffect2 {
                 try { GLES31.glDeleteProgram(drawProgram); } catch (Exception e) { FileLog.e(e); }
                 drawProgram = 0;
             }
-            if (egl != null) {
-                try { egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT); } catch (Exception e) { FileLog.e(e); }
-                try { egl.eglDestroySurface(eglDisplay, eglSurface); } catch (Exception e) { FileLog.e(e); }
-                try { egl.eglDestroyContext(eglDisplay, eglContext); } catch (Exception e) { FileLog.e(e); }
+            if (eglDisplay == null || eglDisplay == EGL10.EGL_NO_DISPLAY) {
+                return;
             }
-            try { surfaceTexture.release(); } catch (Exception e) { FileLog.e(e); }
-
-            checkGlErrors();
+            if (eglContext != null && eglContext != EGL10.EGL_NO_CONTEXT && eglContext.equals(egl.eglGetCurrentContext())) {
+                checkGlErrors();
+                egl.eglMakeCurrent(eglDisplay, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
+            }
+            if (eglSurface != null && eglSurface != EGL10.EGL_NO_SURFACE) {
+                egl.eglDestroySurface(eglDisplay, eglSurface);
+            }
+            if (eglContext != null && eglContext != EGL10.EGL_NO_CONTEXT) {
+                egl.eglDestroyContext(eglDisplay, eglContext);
+            }
+            egl.eglTerminate(eglDisplay);
+            EGL14.eglReleaseThread();
         }
 
         private void checkResize() {
@@ -586,12 +691,12 @@ public class SpoilerEffect2 {
                 if (resize) {
                     GLES31.glUniform2f(sizeHandle, width, height);
                     GLES31.glViewport(0, 0, width, height);
-                    int newParticlesCount = particlesCount();
-                    if (newParticlesCount > this.particlesCount) {
+                    int previousParticlesCount = particlesCount;
+                    particlesCount = particlesCount();
+                    if (particlesCount > previousParticlesCount) {
                         reset = true;
                         genParticlesData();
                     }
-                    this.particlesCount = newParticlesCount;
                     resize = false;
                 }
             }

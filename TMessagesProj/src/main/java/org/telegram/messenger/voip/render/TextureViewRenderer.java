@@ -1,3 +1,5 @@
+/* Modifications Copyright (C) 2026 Ettacent */
+
 package org.telegram.messenger.voip.render;
 
 import org.telegram.messenger.voip.OrientationHelper;
@@ -114,6 +116,7 @@ public class TextureViewRenderer extends TextureView
         private final Object layoutLock = new Object();
         private boolean isRenderingPaused;
         private boolean isFirstFrameRendered;
+        private volatile Object renderSession;
         private int rotatedFrameWidth;
         private int rotatedFrameHeight;
         private int frameRotation;
@@ -136,6 +139,7 @@ public class TextureViewRenderer extends TextureView
                          VoIPGlDrawer drawer) {
             ThreadUtils.checkIsOnMainThread();
             this.rendererEvents = rendererEvents;
+            renderSession = new Object();
             synchronized (layoutLock) {
                 isFirstFrameRendered = false;
                 rotatedFrameWidth = 0;
@@ -242,10 +246,19 @@ public class TextureViewRenderer extends TextureView
         }
 
         @Override
+        public void release() {
+            renderSession = null;
+            super.release();
+        }
+
+        @Override
         protected void onFirstFrameRendered() {
+            final Object session = renderSession;
+            if (session == null) return;
             AndroidUtilities.runOnUIThread(() -> {
+                if (session != renderSession) return;
                 isFirstFrameRendered = true;
-                rendererEvents.onFirstFrameRendered();
+                if (rendererEvents != null) rendererEvents.onFirstFrameRendered();
             });
         }
     }
@@ -371,6 +384,9 @@ public class TextureViewRenderer extends TextureView
         float h;
         float targetWidth = parentView.getMeasuredWidth();
         float targetHeight = parentView.getMeasuredHeight();
+        if (viewWidth <= 0 || viewHeight <= 0 || targetWidth <= 0 || targetHeight <= 0) {
+            return;
+        }
         if (orientation == 90 || orientation == 270) {
             w = viewHeight;
             h = viewWidth;
@@ -467,7 +483,8 @@ public class TextureViewRenderer extends TextureView
         setMeasuredDimension(size.x, size.y);
        // logD("onMeasure(). New size: " + size.x + "x" + size.y);
         if (rotatedFrameWidth != 0 && rotatedFrameHeight != 0) {
-            eglRenderer.setLayoutAspectRatio(getMeasuredWidth() / (float) getMeasuredHeight());
+            eglRenderer.setLayoutAspectRatio(getMeasuredWidth() > 0 && getMeasuredHeight() > 0
+                    ? getMeasuredWidth() / (float) getMeasuredHeight() : 0f);
         }
         updateSurfaceSize();
     }

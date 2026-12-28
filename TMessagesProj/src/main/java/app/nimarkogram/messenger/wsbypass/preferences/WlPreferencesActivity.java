@@ -5,7 +5,6 @@ package app.nimarkogram.messenger.wsbypass.preferences;
 import android.view.View;
 
 import org.telegram.messenger.AndroidUtilities;
-
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.UserConfig;
@@ -111,7 +110,18 @@ public final class WlPreferencesActivity extends BasePreferencesActivity {
         super.onFragmentDestroy();
     }
 
+    private boolean maintenance() {
+        WlAccess.Subscription subscription = WlAccess.subscription(account);
+        return subscription != null && "maintenance".equals(subscription.status);
+    }
+
     @Override public void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (maintenance()) {
+            items.add(asSettingsLink(STATUS, IconBackgroundColors.BLUE, R.drawable.msg_info,
+                    text(R.string.NM_WL_Status), text(R.string.NM_WL_MaintenanceTitle)));
+            items.add(UItem.asShadow(text(R.string.NM_WL_MaintenanceBody)));
+            return;
+        }
         boolean routeEnabled = WlAccess.enabled();
         items.add(UItem.asCheck(ENABLE, text(R.string.NM_WL_Enable), text(R.string.NM_WL_About), true)
                 .setChecked(routeEnabled)
@@ -125,7 +135,7 @@ public final class WlPreferencesActivity extends BasePreferencesActivity {
             int action = shared ? R.string.NM_WL_RenewSponsor
                     : subscription != null && subscription.expiresAt > 0 ? R.string.NM_WL_Renew : R.string.NM_WL_Activate;
             UItem activateItem = asSettingsLink(PAY, IconBackgroundColors.GREEN, R.drawable.msg_payment_card_solar,
-                    text(action)).setEnabled(shared || !"blocked".equals(status));
+                    text(action), text(R.string.NM_WL_Network)).setEnabled(shared || !"blocked".equals(status));
             items.add(activateItem);
         }
         long expires = WlAccess.accessExpiresAt(account);
@@ -158,6 +168,7 @@ public final class WlPreferencesActivity extends BasePreferencesActivity {
     @Override public void onClick(UItem item, View view, int position, float x, float y) {
         if (item == null) return;
         if (syncAccount()) { refresh(); return; }
+        if (maintenance() && item.id != STATUS) return;
         if (item.id == ENABLE) {
             boolean routeEnabled = WlAccess.enabled();
             if (routeEnabled) {
@@ -322,7 +333,7 @@ public final class WlPreferencesActivity extends BasePreferencesActivity {
             if (screen.waitingPayment && !screen.orderCurrent()) {
                 screen.clearPayment();
                 screen.status = "account_changed";
-            } else if ("blocked".equals(state) || "account_changed".equals(state)) {
+            } else if ("blocked".equals(state) || "account_changed".equals(state) || "maintenance".equals(state)) {
                 screen.clearPayment();
             } else if (screen.waitingPayment) {
                 WlAccess.Subscription paid = WlAccess.subscription(screen.orderAccount);

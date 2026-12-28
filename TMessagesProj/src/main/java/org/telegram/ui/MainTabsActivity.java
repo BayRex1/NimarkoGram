@@ -158,12 +158,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     private void revokeFeedTab() {
         finishNewsModeMotion();
         feedSessionRevoked = true;
+        pendingServerTabSync = false;
         dropFragmentAtPosition(INACTIVE_NEWS_MODE);
-        final int position = posNews();
-        if (position < 0) return;
-        final boolean newsBound = viewPager != null ? viewPager.isPositionBound(position)
-                : getSelectedFragmentPosition() == position;
-        syncFragmentsWithSettings(newsBound);
+        int position = posNews();
+        if (position >= 0) dropFragmentAtPosition(position);
     }
 
     private int posNews() {
@@ -430,6 +428,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (newsModeMotion == motion) {
             newsModeMotion = null;
             updateSourceTabProgress(getNewsModePosition());
+            if (boundNewsSource() instanceof ChannelFeedActivity feed) feed.onFeedNavigationSettled();
+            scheduleCachedFeedPreparation();
         }
     }
 
@@ -503,7 +503,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private TabType tabTypeAt(int position) {
-        return position >= 0 && position < pagerTabs.size() ? pagerTabs.get(position).getType() : null;
+        final List<MainTabsManager.Tab> pages = pagerTabs;
+        return position >= 0 && position < pages.size() ? pages.get(position).getType() : null;
     }
 
     private int indexToPosition(int index) {
@@ -533,8 +534,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final float tappedCenter = tabs[tappedTabIndex].getX() + tabs[tappedTabIndex].getWidth() / 2f;
         final float currentCenter = currentTab.getX() + currentTab.getWidth() / 2f;
         if (tappedCenter == currentCenter) return false;
-        final boolean visualForward = tappedCenter > currentCenter; // physical right, including RTL layouts
-        final boolean pagerForward = targetPagerPosition > currentPagerPosition; // pager natural right
+        final boolean visualForward = tappedCenter > currentCenter;
+        final boolean pagerForward = targetPagerPosition > currentPagerPosition;
         return visualForward != pagerForward;
     }
 
@@ -681,6 +682,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                     feedPreparationTouch = false;
                     cachedFeedPageReady = false;
                     if (feedPreparationRoot == this) feedPreparationRoot = null;
+                    if (feedWarmupRoot == this) feedWarmupRoot = null;
                     finishNewsModeMotion();
                     if (sourceGesture != null) sourceGesture.reset();
                 }
@@ -727,7 +729,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final float shared = getSharedNewsDockVisibility();
         if (shared >= 1f) return getSharedNewsDockColor();
         final float white = viewPager == null ? 1f : Math.min(1f, shared
-                + Math.max(getPageVisibility(posChats()), getPageVisibility(posSettings())));
+                + getPageVisibility(posChats()));
         final int background = ColorUtils.blendARGB(getThemedColor(Theme.key_windowBackgroundGray),
                 getThemedColor(Theme.key_windowBackgroundWhite), white);
         return ColorUtils.blendARGB(background, getThemedColor(Theme.key_chat_wallpaper), getPersonalFeedSurfaceVisibility());
@@ -854,9 +856,10 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         viewPager.setAdjacentGesture(sourceGesture);
 
         tabsView = new MainTabsLayout(context, resourceProvider);
+        tabsView.setFitNavigationLabels(true);
         tabsView.setClipChildren(false);
         tabsView.setPadding(dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4), dp(DialogsActivity.MAIN_TABS_MARGIN + 4));
-        tabsView.setMaxWidth(dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2));
+        tabsView.setMaxWidth(MainTabsLayout.navigationMaxWidth());
 
         tabs = new GlassTabView[INDEX_NEWS + 1];
         tabs[INDEX_PROFILE] = GlassTabView.createAvatar(context, resourceProvider, currentAccount, R.string.MainTabsProfile);
@@ -926,6 +929,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
                 viewPager.scrollToPosition(position, forwardVisual);
             });
 
+            view.useNavigationLabel();
             tabsView.addView(tabs[index]);
             tabsView.setViewVisible(view, true, false);
             tabs[index].setTitleVisible(showTabTitles);
@@ -1006,10 +1010,14 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
     }
 
     private static boolean feedReaderWarmupStarted;
+    private View feedWarmupRoot;
 
     private void scheduleFeedReaderWarmup(View root) {
-        if (root == null || !canPrepareFeedReader()) return;
+        if (root == null || feedWarmupRoot == root || !canPrepareFeedReader()) return;
+        feedWarmupRoot = root;
         final Runnable request = () -> {
+            if (feedWarmupRoot != root) return;
+            feedWarmupRoot = null;
             if (fragmentView != root || !root.isAttachedToWindow() || !canPrepareFeedReader()
                     || isPageTransitionRunning() || getCurrentVisibleFragment() instanceof ChannelFeedActivity) return;
             NativeFeedSources.warmSelected(currentAccount);
@@ -1064,10 +1072,24 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             if (!hasNewsModeChoice()) return;
             inactiveNewsSource(false);
         }
+        final FragmentState state = fragmentsArr.get(feedPosition);
+        if (state != null && state.fragment instanceof ChannelFeedActivity feed && feed.getFragmentView() != null) {
+            if (feed.getFragmentView().getParent() == null) {
+                applyPageInsets(feed.getFragmentView());
+                feed.prepareCachedReader();
+            }
+            return;
+        }
         BaseFragment prepared = prepareFragmentView(feedPosition, root.getContext());
         if (!(prepared instanceof ChannelFeedActivity feed) || feed.getFragmentView().getParent() != null) return;
-        applyPageInsets(feed.getFragmentView());
-        feed.prepareCachedReader();
+
+        cachedFeedPageReady = true;
+        feedPreparationRoot = root;
+        root.postOnAnimation(() -> {
+            if (feedPreparationRoot != root) return;
+            feedPreparationRoot = null;
+            scheduleCachedFeedPreparation();
+        });
     }
 
     private boolean canPrepareFeedReader() {
@@ -1080,7 +1102,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         final int height = DialogsActivity.MAIN_TABS_HEIGHT_WITH_MARGINS;
         tabsContainer.setPadding(padding, padding, padding, padding);
         tabsContainer.setLayoutParams(LayoutHelper.createFrame(
-                showSearchInTabs ? LayoutHelper.MATCH_PARENT : 328 + DialogsActivity.MAIN_TABS_MARGIN * 2,
+                LayoutHelper.MATCH_PARENT,
                 height, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
         tabsView.setLayoutParams(showSearchInTabs ? LayoutHelper.createLinear(0, height, 1f)
                 : LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, height));
@@ -1105,7 +1127,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
 
     private void bindSourceTabActions(GlassTabView tab) {
-        tab.setOnLongClickListener(anchor -> boundNewsSource() instanceof ChannelFeedActivity feed && feed.showTabOptions(anchor));
+        tab.setOnLongClickListener(anchor -> boundNewsSource() instanceof ChannelFeedActivity feed ? feed.showTabOptions(anchor) : openNewsSettings(anchor));
         tab.setOnKeyListener((anchor, code, event) ->
                 boundNewsSource() instanceof ChannelFeedActivity feed && feed.onTabOptionsKey(anchor, code, event));
         tab.setAccessibilityDelegate(new View.AccessibilityDelegate() {
@@ -1113,7 +1135,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
                 super.onInitializeAccessibilityNodeInfo(view, info);
                 BaseFragment source = boundNewsSource();
-                if (source instanceof ChannelFeedActivity feed && feed.canOpenTabOptions(view)) {
+                if (source instanceof ChannelFeedActivity feed && feed.canOpenTabOptions(view) || canOpenNewsSettings(view)) {
                     String menu = getString(R.string.AccDescrOpenMenu2);
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, menu));
                     info.addAction(new AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_EXPAND, menu));
@@ -1132,7 +1154,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             public boolean performAccessibilityAction(View view, int action, Bundle arguments) {
                 BaseFragment source = boundNewsSource();
                 if (action == AccessibilityNodeInfo.ACTION_LONG_CLICK || action == AccessibilityNodeInfo.ACTION_EXPAND) {
-                    return source instanceof ChannelFeedActivity feed && feed.showTabOptions(view);
+                    return source instanceof ChannelFeedActivity feed ? feed.showTabOptions(view) : openNewsSettings(view);
                 }
                 if (action == (source instanceof NewsActivity ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                         : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) && canSwitchNewsSource(source)) {
@@ -1161,6 +1183,23 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         ItemOptions options = ItemOptions.makeOptions(this, anchor).setDrawScrim(false);
         applyDockMenuBackdrop(options);
         return options;
+    }
+
+    private boolean canOpenNewsSettings(View anchor) {
+        return tabs != null && anchor == tabs[INDEX_NEWS] && anchor != null && anchor.isShown() && anchor.isEnabled()
+                && anchor.isAttachedToWindow() && getParentActivity() != null && !isPaused() && !lifecycleDestroyed
+                && posNews() >= 0 && !hiddenByOverlay && newsModeMotion == null && activeDockMenu == null
+                && getMessagesController().newsFeedAllowed() && !(boundNewsSource() instanceof ChannelFeedActivity)
+                && MainTabsManager.INSTANCE.isNewsModeSelected(currentAccount);
+    }
+
+    private boolean openNewsSettings(View anchor) {
+        if (!canOpenNewsSettings(anchor)) return false;
+        anchor.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        BaseFragment source = boundNewsSource();
+        if (source instanceof NewsActivity news && source == getCurrentVisibleFragment()) news.openNewsSettings();
+        else presentFragment(new NewsSettingsActivity(null));
+        return true;
     }
 
     public boolean openCallsSelector(View anchor) {
@@ -1258,7 +1297,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             folderItem.setEmojiCacheType(folder.title_noanimate ? AnimatedEmojiDrawable.CACHE_TYPE_NOANIMATE_FOLDER : AnimatedEmojiDrawable.CACHE_TYPE_MESSAGES);
             final int color = getMessagesController().folderTags ? folder.color : -1;
             int nmFolderIcon = app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper
-                    .getTabIcon(folder.isDefault() ? null : folder.emoticon);
+                    .getFolderIcon(folder);
             folderItem.setTextAndIcon(title, 0, new FolderDrawable(getContext(), nmFolderIcon, color));
             folderItem.getTextView().setEmojiColor(getThemedColor(Theme.key_featuredStickers_addButton));
             folderItem.setChecked(selectedTabId == (folder.isDefault() ? 0 : folder.localId));
@@ -1437,7 +1476,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
         if (BuildConfig.DEBUG_PRIVATE_VERSION) {
             o.add(R.drawable.menu_download_round, "Dump Canvas", () -> AndroidUtilities.runOnUIThread(this::dumpCanvas, 1000));
-            o.add(R.drawable.menu_feature_paid, "Test", () -> presentFragment(new NestedRecyclerCoordinatorTestActivity()));
         }
 
         if (accountNumbers.size() > 0) {
@@ -1611,7 +1649,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             }
             updateProfileBannerTabVisibility();
         }
-        if (boundNewsSource() instanceof NewsActivity news) news.onFeedNavigationSettled();
+        BaseFragment source = boundNewsSource();
+        if (source instanceof NewsActivity news) news.onFeedNavigationSettled();
+        else if (source instanceof ChannelFeedActivity feed) feed.onFeedNavigationSettled();
         scheduleCachedFeedPreparation();
     }
 
@@ -1672,7 +1712,9 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
 
     @Override
     protected int getFragmentViewType(int position) {
-        switch (tabTypeAt(position)) {
+        final TabType type = tabTypeAt(position);
+        if (type == null) return -1;
+        switch (type) {
             case PROFILE: return INDEX_PROFILE;
             case CHATS: return INDEX_CHATS;
             case NEWS: return INDEX_NEWS;
@@ -1768,10 +1810,6 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (!pendingServerTabSync) syncFragmentsWithSettings();
     }
 
-    private void syncFragmentsWithSettings() {
-        syncFragmentsWithSettings(false);
-    }
-
     private int getActiveSourceTabTitle() {
         return MainTabsManager.INSTANCE.isNewsModeSelected(currentAccount) ? R.string.NM_BT_News : R.string.NM_BT_Feed;
     }
@@ -1789,7 +1827,8 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
         if (tabs != null && tabs[INDEX_NEWS] != null) tabs[INDEX_NEWS].setSourceLabelProgress(newsPosition);
     }
 
-    private void syncFragmentsWithSettings(boolean returnToChats) {
+    private void syncFragmentsWithSettings() {
+        if (lifecycleDestroyed || feedSessionRevoked) return;
         final boolean barVisible = AppConfig.showMainTabs;
         final List<MainTabsManager.Tab> enabled = getPagerTabs(barVisible);
         final boolean titlesVisible = AppConfig.showMainTabsTitle;
@@ -1815,7 +1854,7 @@ public class MainTabsActivity extends ViewPagerActivity implements NotificationC
             refreshSourceTabTitle();
             return;
         }
-        final TabType selected = returnToChats ? TabType.CHATS : tabTypeAt(getSelectedFragmentPosition());
+        final TabType selected = tabTypeAt(getSelectedFragmentPosition());
 
         if (pagerChanged) {
             final SparseArray<FragmentState> retained = new SparseArray<>();

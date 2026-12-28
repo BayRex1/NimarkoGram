@@ -221,8 +221,8 @@ public class InfoCardsPreferencesActivity extends BasePreferencesActivity
 
         items.add(UItem.asShadow(-7, null));
         items.add(UItem.asHeader(-8, LocaleController.getString(R.string.NM_CardsCustom_MyCards)));
-        UItem lastCardAction = CardActionCell.Factory.item(ID_CREATE_CUSTOM, R.drawable.msg_add,
-                LocaleController.getString(R.string.NM_CardsCustom_Create));
+        UItem lastCardAction = SettingsActivity.SettingCell.Factory.of(ID_CREATE_CUSTOM, 0, 0, R.drawable.msg_add,
+                LocaleController.getString(R.string.NM_CardsCustom_Create), LocaleController.getString(R.string.NM_PV_CardNew));
         items.add(lastCardAction);
         if (!enabled && !waitingForCatalog) {
             for (InfoCardRegistry.CardInfo card : InfoCardRegistry.all()) {
@@ -261,7 +261,8 @@ public class InfoCardsPreferencesActivity extends BasePreferencesActivity
             }
         }
 
-        items.add(UItem.asShadow(-6, LocaleController.getString(R.string.NM_CARDS_Footer)));
+        items.add(UItem.asShadow(-6, enabled && !waitingForCatalog && InfoCardsConfig.getActiveCards().size() > 1
+                ? LocaleController.getString(R.string.NM_PV_CardHelp) : null));
     }
 
     @Override
@@ -275,7 +276,8 @@ public class InfoCardsPreferencesActivity extends BasePreferencesActivity
             openSavedCard(id - ID_CARD_BASE);
         } else if (id == ID_ENABLED) {
             InfoCardsConfig.setEnabled(!InfoCardsConfig.isEnabled());
-            updateCheckState(view, InfoCardsConfig.isEnabled());
+            item.setChecked(InfoCardsConfig.isEnabled());
+            updateCheckState(view, item.checked);
             reload();
         } else if (id == ID_SIDE) {
             ArrayList<String> labels = new ArrayList<>();
@@ -289,10 +291,12 @@ public class InfoCardsPreferencesActivity extends BasePreferencesActivity
         } else if (id == ID_INFINITE_SCROLL) {
             boolean v = !InfoCardsConfig.isInfiniteScrolling();
             InfoCardsConfig.setInfiniteScrolling(v);
+            item.setChecked(v);
             updateCheckState(view, v);
         } else if (id == ID_AUTO_SCROLL) {
             boolean v = !InfoCardsConfig.isAutoScroll();
             InfoCardsConfig.setAutoScroll(v);
+            item.setChecked(v);
             updateCheckState(view, v);
             NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.infoCardsSettingsChanged);
         }
@@ -385,6 +389,7 @@ public class InfoCardsPreferencesActivity extends BasePreferencesActivity
 
         CardActionCell(Context context, Theme.ResourcesProvider resources) {
             super(context, 21, false, false, resources);
+            useSettingsIcons();
             setFocusable(true);
         }
 

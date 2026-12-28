@@ -1,5 +1,6 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
+/* Copyright github.com/arsLan4k1390, 2022-2026. Licensed under GNU GPL v2 or later. */
 
 package app.nimarkogram.messenger.preferences;
 
@@ -31,7 +32,7 @@ import app.nimarkogram.messenger.utils.ResourcesUtils;
 
 public class CameraPreferencesActivity extends UniversalPreferencesActivity {
 
-    private final int cameraTypeSelectorRow = 2;
+    static final int cameraTypeSelectorRow = 2;
 
     private final int disableAttachCameraRow = 1;
 
@@ -41,14 +42,14 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
 
     private final int cameraControlButtonsRow = 10;
 
-    private final int cameraImprovementsRow = 11;
+    static final int cameraImprovementsRow = 11;
     private final int opticalStabilizationRow = 12;
     private final int continuousFocusRow = 13;
     private final int noiseReductionRow = 14;
     private final int faceDetectionRow = 15;
     private final int useHighRangeRow = 16;
 
-    private final int roundVideoSettingsRow = 19;
+    static final int roundVideoSettingsRow = 19;
     private final int cameraControlButtonsSideRow = 23;
 
     private boolean cameraImprovementsExpanded = false;
@@ -57,7 +58,7 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
     @Override
     protected CharSequence getTitle() {
 
-        return getString(R.string.NM_Category_Camera);
+        return getString(R.string.NM_Cat_Camera);
     }
 
     @Override
@@ -77,7 +78,7 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
     public void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         final boolean cameraX = CameraXUtils.isCurrentCameraCameraX();
         final boolean camera2 = AppConfig.cameraType == AppConfig.CAMERA_2;
-        final boolean advanced = cameraX || camera2;   // Camera 2 / CameraX expose the extra knobs
+        final boolean advanced = cameraX || camera2;
 
         if (CameraXUtils.isCameraXSupported()) {
             items.add(UItem.asHeader(-1, getString(R.string.NM_CameraType)));
@@ -95,12 +96,32 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
             items.add(UItem.asShadow(-2, getCameraAdvise()));
         }
 
+        items.add(asSettingsLink(roundVideoSettingsRow, org.telegram.ui.Components.IconBackgroundColors.BLUE,
+                R.drawable.msg_video, getString(R.string.NM_CAM_RecorderSettings),
+                getString(R.string.NM_SettingsSummaryRoundVideo)));
+        items.add(UItem.asShadow(-6, null));
+
+        if (advanced) {
+            items.add(UItem.asHeader(-9, getString(R.string.NM_CAM_VideoQuality)));
+            items.add(SettingsActivity.SettingCell.Factory.of(cameraXQualityRow, 0, 0, 0,
+                getString(R.string.NM_CameraQuality), getString(R.string.NM_PV_Capture),
+                    getCameraQualityText(AppConfig.cameraResolution)));
+            items.add(SettingsActivity.SettingCell.Factory.of(cameraXFpsRangeRow, 0, 0, 0,
+                getString(R.string.NM_CAM_FpsRange), getString(R.string.NM_PV_Fps), getCameraXFpsRange()));
+            items.add(SettingsHelper.asSwitchCG(cameraStabilisationRow, getString(R.string.NM_CameraStabilisation),
+                    getString(R.string.NM_CP_Stabilize))
+                    .setChecked(AppConfig.cameraStabilisation)
+            );
+            items.add(UItem.asShadow(-8, null));
+        }
+
         items.add(UItem.asHeader(-3, getString(R.string.NM_Category_Camera)));
         items.add(SettingsHelper.asSwitchCG(cameraControlButtonsRow, getString(R.string.NM_CenterCameraControlButtons), getString(R.string.NM_CenterCameraControlButtons_Desc))
                 .setChecked(AppConfig.centerCameraControlButtons)
         );
         if (!AppConfig.centerCameraControlButtons) {
-            items.add(UItem.asButton(cameraControlButtonsSideRow, getString(R.string.NM_CAM_ControlsSide),
+            items.add(SettingsActivity.SettingCell.Factory.of(cameraControlButtonsSideRow, 0, 0, 0,
+                getString(R.string.NM_CAM_ControlsSide), getString(R.string.NM_PV_Controls),
                     getString(AppConfig.cameraControlButtonsRight
                             ? R.string.NM_ZoomSliderPosition_Right : R.string.NM_ZoomSliderPosition_Left)));
         }
@@ -109,21 +130,7 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
                     .setChecked(AppConfig.disableAttachCamera)
             );
         }
-        items.add(UItem.asShadow(-4, null));
-
-        items.add(asSettingsLink(roundVideoSettingsRow, org.telegram.ui.Components.IconBackgroundColors.BLUE,
-                R.drawable.msg_video, getString(R.string.NM_CAM_RecorderSettings)));
-        items.add(UItem.asShadow(-6, null));
-
-        if (advanced) {
-            items.add(UItem.asHeader(-9, getString(R.string.NM_CAM_VideoQuality)));
-            items.add(UItem.asButton(cameraXQualityRow, getString(R.string.NM_CameraQuality),
-                    getCameraQualityText(AppConfig.cameraResolution)));
-            items.add(UItem.asButton(cameraXFpsRangeRow, getString(R.string.NM_CAM_FpsRange), getCameraXFpsRange()));
-            items.add(SettingsHelper.asSwitchCG(cameraStabilisationRow, getString(R.string.NM_CameraStabilisation))
-                    .setChecked(AppConfig.cameraStabilisation)
-            );
-        }
+        if (!advanced) items.add(UItem.asShadow(-4, null));
 
         if (advanced) {
             items.add(UItem.asShadowCollapseButton(cameraImprovementsRow, getString(R.string.NM_CAM_Improvements) + "  ")
@@ -164,12 +171,10 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
             presentFragment(new RoundVideoSettingsActivity());
         } else if (item.id == disableAttachCameraRow) {
             AppConfig.toggleDisableAttachCamera();
-            updateCheckState(view, AppConfig.disableAttachCamera);
-
-            showRestartBulletin();
+            SettingsHelper.updateCheckState(item, view, AppConfig.disableAttachCamera);
         } else if (item.id == cameraStabilisationRow) {
             AppConfig.toggleCameraStabilisation();
-            updateCheckState(view, AppConfig.cameraStabilisation);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraStabilisation);
         } else if (item.id == cameraXFpsRangeRow) {
             ArrayList<String> configStringKeys = new ArrayList<>();
             ArrayList<Integer> configValues = new ArrayList<>();
@@ -190,7 +195,7 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
 
             PopupHelper.show(configStringKeys, getString(R.string.NM_CAM_FpsRange), configValues.indexOf(AppConfig.cameraXFpsRange), getContext(), i -> {
                 AppConfig.setCameraXFpsRange(configValues.get(i));
-                SettingsHelper.updateButtonValue(view, getCameraXFpsRange());
+                updateItemsAfterToggle();
             }, getResourceProvider());
         } else if (item.id == cameraXQualityRow) {
             ArrayList<Integer> types = getAvailableCameraQualityHeights();
@@ -200,12 +205,11 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
             PopupHelper.show(labels, getString(R.string.NM_CameraQuality),
                     finalTypes.indexOf(AppConfig.cameraResolution), getContext(), i -> {
                 AppConfig.setCameraResolution(finalTypes.get(i));
-                SettingsHelper.updateButtonValue(view,
-                        getCameraQualityText(AppConfig.cameraResolution));
+                updateItemsAfterToggle();
             }, getResourceProvider());
         } else if (item.id == cameraControlButtonsRow) {
             AppConfig.toggleCenterCameraControlButtons();
-            updateCheckState(view, AppConfig.centerCameraControlButtons);
+            SettingsHelper.updateCheckState(item, view, AppConfig.centerCameraControlButtons);
             updateItemsAfterToggle();
         } else if (item.id == cameraControlButtonsSideRow) {
             ArrayList<CharSequence> positions = new ArrayList<>();
@@ -214,26 +218,26 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
             PopupHelper.show(positions, getString(R.string.NM_CAM_ControlsSide),
                     AppConfig.cameraControlButtonsRight ? 1 : 0, getContext(), i -> {
                         AppConfig.setCameraControlButtonsRight(i == 1);
-                        SettingsHelper.updateButtonValue(view, positions.get(i).toString());
+                        updateItemsAfterToggle();
                     });
         } else if (item.id == cameraImprovementsRow) {
             cameraImprovementsExpanded = !cameraImprovementsExpanded;
             updateItemsAfterToggle();
         } else if (item.id == opticalStabilizationRow) {
             AppConfig.toggleCameraOpticalStabilization();
-            updateCheckState(view, AppConfig.cameraOpticalStabilization);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraOpticalStabilization);
         } else if (item.id == continuousFocusRow) {
             AppConfig.toggleCameraContinuousFocus();
-            updateCheckState(view, AppConfig.cameraContinuousFocus);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraContinuousFocus);
         } else if (item.id == noiseReductionRow) {
             AppConfig.toggleCameraNoiseReduction();
-            updateCheckState(view, AppConfig.cameraNoiseReduction);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraNoiseReduction);
         } else if (item.id == faceDetectionRow) {
             AppConfig.toggleCameraFaceDetection();
-            updateCheckState(view, AppConfig.cameraFaceDetection);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraFaceDetection);
         } else if (item.id == useHighRangeRow) {
             AppConfig.toggleCameraXUseHighRange();
-            updateCheckState(view, AppConfig.cameraXUseHighRange);
+            SettingsHelper.updateCheckState(item, view, AppConfig.cameraXUseHighRange);
 
             if (!AppConfig.cameraXUseHighRange
                     && AppConfig.cameraXFpsRange
@@ -246,7 +250,7 @@ public class CameraPreferencesActivity extends UniversalPreferencesActivity {
 
     @Override
     public boolean onLongClick(UItem item, View view, int position, float x, float y) {
-        return false;
+        return SettingsLinks.share(this, item, view);
     }
 
     private boolean isExtendedFpsAvailable() {

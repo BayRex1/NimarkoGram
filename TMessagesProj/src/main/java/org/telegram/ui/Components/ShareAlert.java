@@ -629,33 +629,6 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
             }
 
             @Override
-            protected void drawList(Canvas blurCanvas, boolean top, ArrayList<IViewWithInvalidateCallback> views) {
-                if (gridView.getVisibility() == View.VISIBLE && gridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(gridView.getX(), gridView.getY());
-                    gridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-                if (topicsGridView.getVisibility() == View.VISIBLE && topicsGridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(topicsGridView.getX(), topicsGridView.getY());
-                    topicsGridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-                if (searchGridView.getVisibility() == View.VISIBLE && searchGridView.getAlpha() >= 0.0f) {
-                    blurCanvas.save();
-                    blurCanvas.translate(searchGridView.getX(), searchGridView.getY());
-                    searchGridView.draw(blurCanvas);
-                    blurCanvas.restore();
-                }
-            }
-
-            @Override
-            protected Theme.ResourcesProvider getResourceProvider() {
-                return ShareAlert.this.resourcesProvider;
-            }
-
-            @Override
             protected void onAttachedToWindow() {
                 super.onAttachedToWindow();
                 adjustPanLayoutHelper.setResizableView(this);
@@ -4263,7 +4236,7 @@ public class ShareAlert extends BottomSheet implements NotificationCenter.Notifi
                             if (!app.nimarkogram.messenger.AppConfig.tabsHideAllChats) filterTabsView.addTab(a, 0, LocaleController.getString(R.string.FilterAllChats), null, false, true, filters.get(a).locked, filters.get(a).emoticon);
                         } else {
                             final MessagesController.DialogFilter filter = filters.get(a);
-                            filterTabsView.addTab(a, filter.localId, filter.name, filter.entities, filter.title_noanimate, false, filters.get(a).locked, filter.emoticon);
+                            filterTabsView.addTab(a, filter.localId, filter.name, filter.entities, filter.title_noanimate, false, filters.get(a).locked, app.nimarkogram.messenger.preferences.folders.helpers.FolderIconHelper.resolveEmoticon(filter.emoticon, filter.flags));
                         }
                     }
                     if (app.nimarkogram.messenger.AppConfig.tabsHideAllChats && stableId <= 0) {

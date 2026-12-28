@@ -1,7 +1,5 @@
 /* Copyright (C) 2026 Ettacent */
 
-/* Modifications Copyright (C) 2026 Ettacent */
-
 package app.nimarkogram.messenger.icons.icon_replaces;
 
 import org.telegram.messenger.R;
@@ -10,6 +8,7 @@ final class PlumpyActionIconReplacements {
     private PlumpyActionIconReplacements() {}
 
     static void apply(BaseIconReplace pack) {
+        ProfileGiftIconReplacements.applyPlumpy(pack);
         replace(pack, R.drawable.ng_media_cancel, R.drawable.ng_media_cancel_plumpy);
         replace(pack, R.drawable.ng_media_stop, R.drawable.ng_media_stop_plumpy);
         replace(pack, R.drawable.msg_select_between_solar, R.drawable.ng_action_select_between_plumpy);

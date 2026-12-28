@@ -205,8 +205,8 @@
     <string name="NotificationHiddenChatUserName">사용자</string>
     <string name="NotificationHiddenMessage">새로운 메시지</string>
     <string name="Reply">답장</string>
-    <string name="ReplyToGroup">답장</string>
-    <string name="ReplyToUser">답장</string>
+    <string name="ReplyToGroup">%1$s에 답장</string>
+    <string name="ReplyToUser">%1$s에 답장</string>
     <string name="NotificationMessagesPeopleDisplayOrder">%2$s %1$s</string>
     <string name="NotificationActionPinnedText">%1$s 님이 %3$s 그룹에 \"%2$s\"을(를) 고정했습니다</string>
     <string name="NotificationActionPinnedNoText">%1$s 님이 %2$s 그룹에 메시지를 고정했습니다</string>
@@ -1143,7 +1143,6 @@
     <string name="RemindDayAt">MMM d HH:mm\'에 알리기\'</string>
     <string name="RemindDayYearAt">yyyy\'년\' M\'월\' d\'일\' HH:mm\'에 알림\'</string>
     <string name="BotsMenuTitle">메뉴</string>
-    <!-- NimarkoGram plugin engine strings -->
     <string name="Plugins">플러그인</string>
     <string name="PluginsEngine">플러그인 엔진 사용</string>
     <string name="PluginsInfo">플러그인 엔진을 사용하면 앱을 확장하는 Python 스크립트를 로드할 수 있습니다.</string>

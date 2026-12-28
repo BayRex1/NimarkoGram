@@ -63,6 +63,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -73,10 +74,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 public final class BannerRenderer {
 
-    private static final double AV_HIDE_DUR = 1.0;   // avatar fade-out duration (no pre-fade hold: the avatar
+    private static final double AV_HIDE_DUR = 1.0;
     private static final double FADE_DUR = 0.85;
     private static final float BASE_VOL = 0.05f;
     private static final int BLUR_DS = 8;
@@ -84,8 +87,10 @@ public final class BannerRenderer {
     private static final double BLUR_INT = 4.0;
     private static final double BLUR_FADE_DUR = 0.5;
     private static final int VID_FADE = 700;
-    private static final double BANNER_BLEED = 1.02; // shared bleed scale — ALL three matrix-scale sites (main bitmap, xfade-in-place, drawXfadeOnly) MUST use this or the photo-version xfade jumps scale at the decode-gap handoff
+    private static final double BANNER_BLEED = 1.02;
     private static final int BMP_MAX = 2048;
+    private static final long PHOTO_CACHE_BYTES = Math.max(32L << 20,
+            Math.min(64L << 20, Runtime.getRuntime().maxMemory() / 8));
     private static final double COLL_SETTLE = 0.55;
     private static final double FX_MIN_INTERVAL = 0.012;
     private static final double LIVE_BLUR_MIN_INTERVAL = 0.032;
@@ -93,7 +98,7 @@ public final class BannerRenderer {
     private static final float AUDIO_VOL_UPDATE_THRESHOLD = 0.0001f;
     private static final float AUDIO_MUTE_EPSILON = 0.02f;
     private static final long MIN_VID = 10_000L;
-    private static final double FAIL_CD_S = 30.0; // C.FAIL_CD, seconds (failVids stores t())
+    private static final double FAIL_CD_S = 30.0;
 
     public static volatile boolean suppressActionsColor = false;
 
@@ -119,7 +124,7 @@ public final class BannerRenderer {
     }
 
     private final BannerController ctrl = BannerController.getInstance();
-    private final BannerAudioFocus bannerAudioFocus = new BannerAudioFocus();
+    private final BannerAudioFocus bannerAudioFocus = new BannerAudioFocus(() -> !bannerAudioBlocked());
     private final FrameDecision decision = new FrameDecision();
 
     private volatile boolean inCall;
@@ -129,6 +134,18 @@ public final class BannerRenderer {
     private VideoPlayer outgoingAudioPlayer;
     private long outgoingAudioStarted;
     private final Runnable outgoingAudioTick = this::updateOutgoingAudio;
+    public void onProfileMusicPlaybackChanged() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            AndroidUtilities.runOnUIThread(this::onProfileMusicPlaybackChanged);
+            return;
+        }
+        bannerAudioFocus.onProfileMusicPlaybackChanged();
+    }
+
+    public void onAudioBecomingNoisy() {
+        bannerAudioFocus.onAudioBecomingNoisy();
+    }
+
     private boolean bannerAudioBlocked() {
         return inCall || profileExitActive || !BannerConfig.enabled || !isProfileOpen
                 || appPaused || overlayOpen || videoPausedByTab || profileCoveredByNavigation || removingPath != null;
@@ -152,9 +169,8 @@ public final class BannerRenderer {
         AndroidUtilities.cancelRunOnUIThread(outgoingAudioTick);
         VideoPlayer old = outgoingAudioPlayer;
         outgoingAudioPlayer = null;
-        if (videoPlayer != null) videoPlayer.setConcurrentPlaybackPeer(null);
         if (old != null) {
-            try { old.setVolume(0f); old.setConcurrentPlaybackPeer(null); } catch (Throwable ignored) {}
+            try { old.setVolume(0f); } catch (Throwable ignored) {}
             try { old.releasePlayer(true); } catch (Throwable ignored) {}
         }
     }
@@ -193,7 +209,7 @@ public final class BannerRenderer {
                     VideoPlayer p = videoPlayer;
                     if (p != null) { try { p.setVolume(0f); lastVol = 0f; } catch (Throwable ignored) {} }
                 } else {
-                    applyAudioVolume(lastAudioExtra); // call ended → restore banner volume
+                    applyAudioVolume(lastAudioExtra);
                 }
             };
             NotificationCenter nc = NotificationCenter.getGlobalInstance();
@@ -245,6 +261,7 @@ public final class BannerRenderer {
     private final int[] resumeFadeRootLocation = new int[2];
     private long viewedProfileId;
     private volatile boolean isProfileOpen, appPaused, overlayOpen, videoPausedByTab;
+    private boolean preferencesLoadRequested;
     private static final Object LEGACY_OVERLAY_OWNER = new Object();
     private final Object overlayOwnersLock = new Object();
     private final Set<Object> overlayOwners = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -285,8 +302,11 @@ public final class BannerRenderer {
     private double xfadeStart;
     private Matrix xfadeMatrix;
     private String xfadeMatKey;
-    private final BitmapLru bitmaps = new BitmapLru(32);
-    private final PhotoBlurLru blurBmps = new PhotoBlurLru(16);
+    private final BitmapLru<String, Bitmap> bitmaps =
+            new BitmapLru<>(32, PHOTO_CACHE_BYTES, value -> value, this::visiblePhotoKeys);
+    private final BitmapLru<String, PhotoBlur> blurBmps =
+            new BitmapLru<>(16, PHOTO_CACHE_BYTES / 2, value -> value.bitmap, this::visibleBlurKeys);
+    private int memoryGeneration;
     private final Set<String> preloading = ConcurrentSet();
     private final Set<String> blurReq = ConcurrentSet();
     private int avatarObserverAccount = -1;
@@ -304,17 +324,9 @@ public final class BannerRenderer {
         boolean loading;
         AvatarBitmap(String path) { this.path = path; }
     }
-    private final LinkedHashMap<Long, AvatarBitmap> avBmpByEid =
-            new LinkedHashMap<Long, AvatarBitmap>(AV_BMP_MAX, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<Long, AvatarBitmap> eldest) {
-                    if (size() > AV_BMP_MAX) {
-                        recycle(eldest.getValue().bitmap);
-                        return true;
-                    }
-                    return false;
-                }
-            };
+    private final BitmapLru<Long, AvatarBitmap> avBmpByEid =
+            new BitmapLru<>(AV_BMP_MAX, PHOTO_CACHE_BYTES / 2, value -> value.bitmap,
+                    () -> Collections.singleton(viewedProfileId));
 
     private volatile VideoPlayer videoPlayer;
     private volatile TextureView videoTexture;
@@ -333,6 +345,8 @@ public final class BannerRenderer {
     private volatile String frozenPath, curVidPath;
     private final Object latestVideoFrameLock = new Object();
     private Bitmap latestVideoFrame;
+    private volatile long renderedFrame;
+    private long sampledFrame = -1;
     private String latestVideoFramePath;
     private static final Handler VIDEO_CAPTURE_HANDLER = new Handler(Looper.getMainLooper());
     private String videoPreparing;
@@ -371,7 +385,8 @@ public final class BannerRenderer {
 
     private static final class ProfileInfoViewport {
         final ViewGroup host;
-        final int account, generation, fromHeight, toHeight;
+        final int account, generation;
+        int fromHeight, toHeight;
         final long eid;
         Object owner;
         int logicalHeight, layoutHeight;
@@ -444,6 +459,10 @@ public final class BannerRenderer {
         clearBmps();
         pausedAvatarStates.clear();
         bannerHosts.clear();
+        clearProfileViews();
+    }
+
+    private void clearProfileViews() {
         avatarImage = null;
         avatarContainer = null;
         avatarsViewPager = null;
@@ -513,6 +532,12 @@ public final class BannerRenderer {
         if (!BannerConfig.enabled) {
             if (lastFadeA >= 0f) setAvAlpha(1f, 1f);
             resetState();
+            postInv();
+            clearProfileViews();
+            frameBfByEid.clear();
+            frameIvByEid.clear();
+            photoFadeKey.clear();
+            photoFadeStart.clear();
             pausedAvatarStates.clear();
             bannerHosts.clear();
         } else if (BannerConfig.liteMode) {
@@ -522,6 +547,14 @@ public final class BannerRenderer {
             startBlur();
         }
         invalidateBannerState();
+    }
+
+    private Runnable profileRedraw;
+
+    private void cancelProfileRedraws() {
+        if (profileRedraw == null) return;
+        AndroidUtilities.cancelRunOnUIThread(profileRedraw);
+        profileRedraw = null;
     }
 
     private void postInv() {
@@ -672,11 +705,17 @@ public final class BannerRenderer {
         } else {
         }
         if (curIv && videoPlayer == null && videoTexture == null) {
-            firstCommitTime = 0;            // let markFirstCommit re-stamp this open
-            setupVideoAfter = 0;            // drop any stale debounce from the dead instance
+            firstCommitTime = 0;
+            setupVideoAfter = 0;
         }
+        cancelProfileRedraws();
+        profileRedraw = new Runnable() {
+            @Override public void run() {
+                if (profileRedraw == this && isProfileOpen && !appPaused && !videoPausedByTab) postInv();
+            }
+        };
         for (long d : new long[]{150, 500, 1200, 2200}) {
-            AndroidUtilities.runOnUIThread(this::postInv, d);
+            AndroidUtilities.runOnUIThread(profileRedraw, d);
         }
         postInv();
     }
@@ -706,6 +745,7 @@ public final class BannerRenderer {
         if (topView != null && currentTopView != null && topView != currentTopView) {
             return;
         }
+        cancelProfileRedraws();
         releaseOutgoingAudio();
         saveAvatarState(topView);
         if (profileInfoViewport != null && !profileInfoViewport.frozen) clearProfileInfoViewport();
@@ -722,28 +762,36 @@ public final class BannerRenderer {
         onProfileDestroyed(null, rendererAccount, dialogId);
     }
 
+    private void forgetProfileFrame(long dialogId) {
+        frameBfByEid.remove(dialogId);
+        frameIvByEid.remove(dialogId);
+        photoFadeKey.remove(dialogId);
+        photoFadeStart.remove(dialogId);
+    }
+
     public void onProfileDestroyed(ViewGroup topView, int account, long dialogId) {
-        if (!isActiveAccount(account) || viewedAccount != account) return;
         if (topView != null) {
             pausedAvatarStates.remove(topView);
             bannerHosts.remove(topView);
         }
+        if (!isActiveAccount(account)) return;
+        if (viewedAccount != account) {
+            if (dialogId != 0 && viewedAccount == -1) forgetProfileFrame(dialogId);
+            return;
+        }
         if (dialogId != 0 && viewedProfileId != 0 && dialogId != viewedProfileId) {
-            frameBfByEid.remove(dialogId);
-            frameIvByEid.remove(dialogId);
+            forgetProfileFrame(dialogId);
             return;
         }
         if (topView != null && currentTopView != null && topView != currentTopView) {
             return;
         }
         if (dialogId != 0) {
-            frameBfByEid.remove(dialogId);
-            frameIvByEid.remove(dialogId);
+            forgetProfileFrame(dialogId);
         }
         resetState();
         removeAvatarObserver();
-        avatarImage = null; avatarContainer = null; avatarsViewPager = null;
-        storyView = null; avatarGooey = null; giftsView = null; currentTopView = null;
+        clearProfileViews();
     }
 
     public void onOverlayOpen() {
@@ -790,7 +838,7 @@ public final class BannerRenderer {
     }
 
     public void onTabVisibilityChanged(ViewGroup topView, int account, long dialogId, float visibility) {
-        if (!isCurrentProfile(topView, account, dialogId)) return;
+        if (!isCurrentProfile(topView, account, dialogId) || !BannerConfig.enabled) return;
         if (visibility < 0.01f) {
             if (!videoPausedByTab) {
                 cancelResumeCapture();
@@ -847,6 +895,17 @@ public final class BannerRenderer {
                     resumePlayerIfReady();
                 }
             });
+        }
+        if (!preferencesLoadRequested) {
+            Context context = ApplicationLoader.applicationContext;
+            if (context != null) {
+                preferencesLoadRequested = Utilities.globalQueue.postRunnable(() -> {
+                    try {
+                        context.getSharedPreferences(BannerConfig.PREFS, Context.MODE_PRIVATE);
+                    } catch (IllegalStateException ignored) {
+                    }
+                });
+            }
         }
     }
 
@@ -937,6 +996,7 @@ public final class BannerRenderer {
     }
 
     private void resetState() {
+        cancelProfileRedraws();
         clearBannerRemoval();
         removalVideoHidden = false;
         lastPhotoAlpha = 0f;
@@ -951,7 +1011,7 @@ public final class BannerRenderer {
         destroyVideo();
         avAlpha.clear(); avTimes.clear(); avBase.clear(); avAnim.clear(); avShow.clear();
         clearAvatarResumeHold();
-        clearSettleState(); // never leave the singleton settle flags stuck if a profile closes mid-settle
+        clearSettleState();
         maxEh = 0; matKeyW = -1; matKeyY1 = -1; matKeyBw = -1; matKeyBh = -1; grad = null; gradKeyY1q = -1;
         lastDa = -1; lastBa = -1f; lastLh = 0; lastVol = -1f;
         viewedAccount = -1; viewedProfileId = 0; maxVh = 0;
@@ -968,6 +1028,43 @@ public final class BannerRenderer {
 
     private void clearBmpsKeepLru() {
         maxEh = 0; matKeyW = -1; matKeyY1 = -1; matKeyBw = -1; matKeyBh = -1; grad = null; gradKeyY1q = -1;
+    }
+
+    public static void trimMemoryIfInitialized() {
+        BannerRenderer renderer = instance;
+        if (renderer == null) return;
+        renderer.memoryGeneration++;
+        renderer.blurBmps.trimUnused();
+        renderer.bitmaps.trimUnused();
+        renderer.avBmpByEid.trimUnused();
+    }
+
+    private Set<String> visiblePhotoKeys() {
+        Set<String> keys = new HashSet<>();
+        if (curBf != null) keys.add(curBf);
+        String displayed = frameBfByEid.get(viewedProfileId);
+        if (displayed != null) keys.add(displayed);
+        String fading = photoFadeKey.get(viewedProfileId);
+        if (fading != null && fading.startsWith("f")) keys.add(fading.substring(1));
+        return keys;
+    }
+
+    private static String blurKey(Bitmap bitmap) {
+        return System.identityHashCode(bitmap) + ":" + bitmap.getWidth() + "x" + bitmap.getHeight();
+    }
+
+    private static void keepBlur(Set<String> keys, Bitmap bitmap) {
+        if (okBmp(bitmap)) keys.add(blurKey(bitmap));
+    }
+
+    private Set<String> visibleBlurKeys() {
+        Set<String> keys = new HashSet<>();
+        for (String path : visiblePhotoKeys()) keepBlur(keys, bitmaps.get(path));
+        keepBlur(keys, cachedAvatarBitmap(viewedProfileId));
+        keepBlur(keys, removingPhoto);
+        keepBlur(keys, xfadeBmp);
+        keepBlur(keys, freezeBmp);
+        return keys;
     }
 
     private void clearBmps() {
@@ -988,7 +1085,7 @@ public final class BannerRenderer {
         double el = (frameTime != 0 ? frameTime : t()) - fc;
         if (el >= COLL_SETTLE || el < 0) return rawColl;
         float p = (float) (el / COLL_SETTLE);
-        float w = p * p * (3f - 2f * p);     // 0 → 1
+        float w = p * p * (3f - 2f * p);
         return rawColl * w;
     }
 
@@ -1039,6 +1136,22 @@ public final class BannerRenderer {
         profileInfoViewport = new ProfileInfoViewport(host, account, accountGeneration, eid,
                 owner, fromHeight, toHeight);
         host.addOnAttachStateChangeListener(viewportAttachListener);
+        syncVideoViewport(toHeight);
+        return true;
+    }
+
+    public boolean retargetProfileInfoViewport(ViewGroup host, int account, long eid, Object owner,
+                                               int fromHeight, int toHeight) {
+        if (Looper.myLooper() != Looper.getMainLooper()
+                || !ownsProfileInfoViewport(host, account, eid, owner)) return false;
+        if (fromHeight <= 0 || toHeight <= 0) {
+            clearProfileInfoViewport();
+            return false;
+        }
+        ProfileInfoViewport viewport = profileInfoViewport;
+        viewport.fromHeight = fromHeight;
+        viewport.toHeight = toHeight;
+        viewport.layoutHeight = Math.max(viewport.layoutHeight, Math.max(fromHeight, toHeight));
         syncVideoViewport(toHeight);
         return true;
     }
@@ -1333,7 +1446,7 @@ public final class BannerRenderer {
             frameBfByEid.put(eid, keepPhoto ? displayedPath : bf);
             frameIvByEid.put(eid, keepPhoto ? false : iv);
             curBf = bf; curIv = iv; curLoading = r.loading;
-            lastAudioExtra = extra; // also track collapse while outgoing audio fades over a photo
+            lastAudioExtra = extra;
 
             boolean wantHide = ctrl.shouldHideAvatar(eid);
             boolean hide;
@@ -1488,15 +1601,15 @@ public final class BannerRenderer {
                 }
             }
             if (!hide) {
-                if (!avAlpha.containsKey(eid)) return; // nothing to undo — already shown
+                if (!avAlpha.containsKey(eid)) return;
                 float ca = getOr(avAlpha, eid, 1f);
-                if (ca >= 0.999f) {                    // reached full — finish & clean up
+                if (ca >= 0.999f) {
                     setAvAlpha(1f, 1f);
                     avAlpha.remove(eid); avTimes.remove(eid);
                     avAnim.remove(eid); avBase.remove(eid); avShow.remove(eid);
                     return;
                 }
-                if (!avShow.contains(eid)) {           // just flipped to show: seed reverse curve
+                if (!avShow.contains(eid)) {
                     avShow.add(eid); avAnim.add(eid); avBase.remove(eid);
                     anchorFadeStart(eid, 1f - ca, now);
                 }
@@ -1778,7 +1891,7 @@ public final class BannerRenderer {
             Bitmap bb = null;
             float photoBlurProgress = 0f;
             if (!lite) {
-                String bk = System.identityHashCode(bmp) + ":" + bw + "x" + bh;
+                String bk = blurKey(bmp);
                 PhotoBlur photoBlur = blurBmps.get(bk);
                 if (photoBlur != null && okBmp(photoBlur.bitmap)) {
                     bb = photoBlur.bitmap;
@@ -1789,6 +1902,7 @@ public final class BannerRenderer {
                     blurReq.add(bk);
                     final Bitmap ref = bmp;
                     final int generation = accountGeneration;
+                    final int memory = memoryGeneration;
                     executor.submit(() -> {
                         Bitmap bl = null;
                         try {
@@ -1804,7 +1918,7 @@ public final class BannerRenderer {
                         final Bitmap result = bl;
                         AndroidUtilities.runOnUIThread(() -> {
                             try {
-                                if (isCurrentAccountGeneration(generation)) {
+                                if (isCurrentAccountGeneration(generation) && (memory == memoryGeneration || visibleBlurKeys().contains(bk))) {
                                     PhotoBlur previous = blurBmps.put(bk, new PhotoBlur(result, t()));
                                     if (previous != null && previous.bitmap != result) {
                                         recycle(previous.bitmap);
@@ -1962,7 +2076,7 @@ public final class BannerRenderer {
     }
     private void drawCachedPhotoBlur(Canvas canvas, Bitmap bitmap, Matrix transform, float coll, double now) {
         if (BannerConfig.liteMode || coll <= 0.05f) return;
-        String key = System.identityHashCode(bitmap) + ":" + bitmap.getWidth() + "x" + bitmap.getHeight();
+        String key = blurKey(bitmap);
         PhotoBlur blur = blurBmps.get(key);
         if (blur == null || !okBmp(blur.bitmap)) return;
         pBlur.setAlpha((int) (coll * 255 * blur.progress(now)));
@@ -2000,6 +2114,7 @@ public final class BannerRenderer {
         if (bitmaps.containsKey(path)) return;
         preloading.add(path);
         final int generation = accountGeneration;
+        final int memory = memoryGeneration;
         executor.submit(() -> {
             Bitmap decoded = null;
             try {
@@ -2010,7 +2125,7 @@ public final class BannerRenderer {
             final Bitmap result = decoded;
             AndroidUtilities.runOnUIThread(() -> {
                 try {
-                    if (isCurrentAccountGeneration(generation)) {
+                    if (isCurrentAccountGeneration(generation) && (memory == memoryGeneration || visiblePhotoKeys().contains(path))) {
                         Bitmap previous = bitmaps.put(path, result);
                         if (previous != null && previous != result) {
                             recycle(previous);
@@ -2097,6 +2212,7 @@ public final class BannerRenderer {
                     entry.bitmap = result;
                     entry.bitmapPath = entry.path;
                     entry.attempted = true;
+                    avBmpByEid.trimToBudget(eid);
                     if (okBmp(previous) && isProfileOpen && viewedProfileId == eid && curBf == null
                             && BannerConfig.useAvatar) {
                         clearXfade();
@@ -2400,11 +2516,11 @@ public final class BannerRenderer {
             float er = clamp01(extra / baseH);
             float targetVol;
             if (er <= AUDIO_MUTE_EPSILON) {
-                targetVol = 0f;                 // collapsed → hard silence
+                targetVol = 0f;
             } else if (er >= 1f - AUDIO_MUTE_EPSILON) {
-                targetVol = BASE_VOL;           // fully expanded → exact max
+                targetVol = BASE_VOL;
             } else {
-                targetVol = BASE_VOL * er * er; // perceptual ramp: loudness is ~logarithmic, square the mid-range so the swell tracks the gesture (terminals at 1402-1405 untouched)
+                targetVol = BASE_VOL * er * er;
             }
             boolean terminal = targetVol == 0f || targetVol == BASE_VOL;
             if (targetVol != lastVol
@@ -2469,7 +2585,7 @@ public final class BannerRenderer {
     }
 
     private void setupVideo(ViewGroup tv, String path, int w, int y1) {
-        ensureCallObserver(); // mute banner audio while a VoIP call is active (registers once)
+        ensureCallObserver();
         try {
             double now = frameTime != 0 ? frameTime : t();
             if (path.equals(curVidPath) && videoPlayer != null && videoTexture != null && !videoPausedByTab) {
@@ -2558,13 +2674,9 @@ public final class BannerRenderer {
             try {
                 float initialVolume = curVidSound && !bannerAudioBlocked()
                         ? bannerExpansionVolume() : 0f;
-                player = new VideoPlayer(new BannerAudioRenderersFactory(ApplicationLoader.applicationContext), 0f);
+                player = new VideoPlayer(new BannerAudioRenderersFactory(ApplicationLoader.applicationContext), 0f, false);
                 player.setCustomAudioFocusDelegate(bannerAudioFocus);
                 player.setVolume(initialVolume);
-                if (outgoingAudioPlayer != null) {
-                    outgoingAudioPlayer.setConcurrentPlaybackPeer(player);
-                    player.setConcurrentPlaybackPeer(outgoingAudioPlayer);
-                }
                 player.setDelegate(new BannerDelegate(sessionId, player, path));
                 player.setLooping(true);
                 videoPlayer = player; curVidPath = path; vidReady = false; lastVol = initialVolume;
@@ -2879,12 +2991,23 @@ public final class BannerRenderer {
         void onFrame(Bitmap bitmap);
     }
 
+    private static Bitmap newCaptureTarget(int width, int height) {
+        final float scale = Math.min(1f, (float) BMP_MAX / Math.max(width, height));
+        return Bitmap.createBitmap(Math.max(1, Math.round(width * scale)),
+                Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+    }
+
     private void captureVideoFrameAsync(long expectedSession, String expectedPath, VideoFrameCallback callback) {
+        captureVideoFrameAsync(expectedSession, expectedPath, null, callback);
+    }
+
+    private void captureVideoFrameAsync(long expectedSession, String expectedPath, Bitmap prepared, VideoFrameCallback callback) {
         final Runnable request = () -> {
             final TextureView texture = videoTexture;
             if (texture == null || !texture.isAvailable()
                     || expectedSession != videoSessionId
                     || !pathEq(expectedPath, curVidPath)) {
+                recycle(prepared);
                 callback.onFrame(null);
                 return;
             }
@@ -2905,24 +3028,22 @@ public final class BannerRenderer {
             final int width = vidW;
             final int height = vidH;
             if (width <= 0 || height <= 0 || texture.getSurfaceTexture() == null) {
+                recycle(prepared);
                 callback.onFrame(null);
                 return;
             }
-            final float scale = Math.min(1f, (float) BMP_MAX / Math.max(width, height));
             final Bitmap target;
             final Surface surface;
             final SurfaceTexture sourceTexture = texture.getSurfaceTexture();
             try {
                 surface = new Surface(sourceTexture);
             } catch (IllegalArgumentException | Surface.OutOfResourcesException error) {
+                recycle(prepared);
                 callback.onFrame(null);
                 return;
             }
             try {
-                target = Bitmap.createBitmap(
-                        Math.max(1, Math.round(width * scale)),
-                        Math.max(1, Math.round(height * scale)),
-                        Bitmap.Config.ARGB_8888);
+                target = prepared != null ? prepared : newCaptureTarget(width, height);
             } catch (IllegalArgumentException | OutOfMemoryError error) {
                 surface.release();
                 callback.onFrame(null);
@@ -3051,7 +3172,7 @@ public final class BannerRenderer {
         }
     }
 
-    private ValueAnimator vidXfade; // legacy; kept so existing cancel sites stay valid
+    private ValueAnimator vidXfade;
     private void runFreezeCrossfade(final TextureView tex, final ImageView fv, final Bitmap old) {
         float fa = fv != null ? fv.getAlpha() : 1f;
         if (fv != null && fa < 0.98f) {
@@ -3080,7 +3201,7 @@ public final class BannerRenderer {
     private void doFreezeSwap(final TextureView tex, final ImageView fv, final Bitmap old, final long dur) {
         try {
             try { if (vidXfade != null) vidXfade.cancel(); } catch (Throwable ignored) {}
-            if (tex != null) { try { tex.animate().cancel(); tex.setAlpha(1f); tex.setVisibility(View.VISIBLE); } catch (Throwable ignored) {} } // bottom opaque
+            if (tex != null) { try { tex.animate().cancel(); tex.setAlpha(1f); tex.setVisibility(View.VISIBLE); } catch (Throwable ignored) {} }
             if (fv != null) {
                 fv.animate().cancel();
                 Bitmap previous = videoCrossfadeBitmap;
@@ -3335,12 +3456,29 @@ public final class BannerRenderer {
             final CountDownLatch latch = new CountDownLatch(1);
             final long captureSession = videoSessionId;
             final String capturePath = curVidPath;
+            final long frame = renderedFrame;
+            synchronized (latestVideoFrameLock) {
+                if (usesLiveVideoBlur() && sampledFrame == frame && okBmp(latestVideoFrame)
+                        && pathEq(latestVideoFramePath, capturePath)) return true;
+            }
+            final int width = vidW, height = vidH;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                if (width <= 0 || height <= 0) return false;
+                cap[0] = newCaptureTarget(width, height);
+            }
             AndroidUtilities.runOnUIThread(() -> {
-                if (gen != blurGen || !canRefreshVideoBlur(captureSession, capturePath)) {
+                final Bitmap prepared;
+                synchronized (captureLock) {
+                    if (!acceptingCapture[0]) return;
+                    prepared = cap[0];
+                    cap[0] = null;
+                }
+                if (gen != blurGen || width != vidW || height != vidH || !canRefreshVideoBlur(captureSession, capturePath)) {
+                    recycle(prepared);
                     latch.countDown();
                     return;
                 }
-                captureVideoFrameAsync(captureSession, capturePath, captured -> {
+                captureVideoFrameAsync(captureSession, capturePath, prepared, captured -> {
                     Bitmap discard = null;
                     synchronized (captureLock) {
                         if (acceptingCapture[0] && gen == blurGen) {
@@ -3374,7 +3512,7 @@ public final class BannerRenderer {
             int fw = fr.getWidth(), fh = fr.getHeight();
             if (fw <= 0 || fh <= 0) { recycle(fr); return false; }
             if (usesLiveVideoBlur()) {
-                publishBlurVideoFrame(fr, capturePath, captureSession, gen);
+                publishBlurVideoFrame(fr, capturePath, captureSession, gen, frame);
                 return true;
             }
             Bitmap sm = Bitmap.createScaledBitmap(fr, Math.max(1, fw / BLUR_DS), Math.max(1, fh / BLUR_DS), true);
@@ -3384,7 +3522,7 @@ public final class BannerRenderer {
                 recycle(sm);
                 return false;
             }
-            publishBlurVideoFrame(fr, capturePath, captureSession, gen);
+            publishBlurVideoFrame(fr, capturePath, captureSession, gen, frame);
             if (!okBmp(sm)) return false;
             Utilities.stackBlurBitmap(sm, BLUR_SR);
             final Bitmap fin = sm;
@@ -3440,13 +3578,16 @@ public final class BannerRenderer {
             return true;
         } catch (Throwable e) { return false; }
     }
-    private void publishBlurVideoFrame(Bitmap bitmap, String path, long session, int generation) {
+    private void publishBlurVideoFrame(Bitmap bitmap, String path, long session, int generation, long frame) {
         AndroidUtilities.runOnUIThread(() -> {
             if (generation != blurGen || !canRefreshVideoBlur(session, path)) {
                 recycle(bitmap);
                 return;
             }
             publishLatestVideoFrame(bitmap, path, session);
+            synchronized (latestVideoFrameLock) {
+                if (latestVideoFrame == bitmap) sampledFrame = frame;
+            }
         });
     }
     private boolean canRefreshVideoBlur(long session, String path) {
@@ -3474,7 +3615,7 @@ public final class BannerRenderer {
         @Override public void onStateChanged(boolean playWhenReady, int playbackState) {
             try {
                 if (!isCurrentVideoSession(sessionId, player, cp)) return;
-                if (playbackState == 3 && !vidReady) { // ExoPlayer STATE_READY
+                if (playbackState == 3 && !vidReady) {
                     vidReady = true;
                     failVids.remove(cp);
                     lastFxExtra = -1; lastFxExpand = -1;
@@ -3531,6 +3672,7 @@ public final class BannerRenderer {
                 if (isCurrentVideoSession(sessionId, player, cp) && videoDecoderFrameReady
                         && isVideoAttachedTo(currentTopView)
                         && videoTexture.getSurfaceTexture() == surfaceTexture) {
+                    renderedFrame++;
                     if (!videoFrameReady) {
                         videoFrameReady = true;
                         captureVideoFrameAsync(sessionId, cp, frame -> publishLatestVideoFrame(frame, cp, sessionId));
@@ -3555,28 +3697,61 @@ public final class BannerRenderer {
             return p * p * (3f - 2f * p);
         }
     }
-    private static final class PhotoBlurLru extends LinkedHashMap<String, PhotoBlur> {
-        private final int max;
-        PhotoBlurLru(int max) { super(16, 0.75f, true); this.max = max; }
-        @Override protected boolean removeEldestEntry(Map.Entry<String, PhotoBlur> eldest) {
-            if (size() > max) { recycle(eldest.getValue().bitmap); return true; }
-            return false;
-        }
-        void clearAll() { for (PhotoBlur b : values()) recycle(b.bitmap); clear(); }
-        void clearFailed() { values().removeIf(b -> !okBmp(b.bitmap)); }
-    }
+    private static final class BitmapLru<K, V> extends LinkedHashMap<K, V> {
+        private final int maxCount;
+        private final long maxBytes;
+        private final Function<V, Bitmap> bitmapOf;
+        private final Supplier<Set<K>> visibleKeys;
 
-    private static final class BitmapLru extends LinkedHashMap<String, Bitmap> {
-        private final int max;
-        BitmapLru(int max) { super(16, 0.75f, true); this.max = max; }
-        @Override public synchronized Bitmap get(Object k) { return super.get(k); }
-        @Override public synchronized Bitmap put(String k, Bitmap v) { return super.put(k, v); }
-        @Override public synchronized Bitmap remove(Object k) { return super.remove(k); }
-        @Override protected boolean removeEldestEntry(Map.Entry<String, Bitmap> eldest) {
-            if (size() > max) { recycle(eldest.getValue()); return true; }
-            return false;
+        BitmapLru(int maxCount, long maxBytes, Function<V, Bitmap> bitmapOf, Supplier<Set<K>> visibleKeys) {
+            super(16, 0.75f, true);
+            this.maxCount = maxCount;
+            this.maxBytes = maxBytes;
+            this.bitmapOf = bitmapOf;
+            this.visibleKeys = visibleKeys;
         }
-        synchronized void clearAll() { for (Bitmap b : values()) recycle(b); clear(); }
-        synchronized void clearFailed() { values().removeIf(b -> b == null); }
+
+        private long bytes(V value) {
+            Bitmap bitmap = value == null ? null : bitmapOf.apply(value);
+            return okBmp(bitmap) ? bitmap.getAllocationByteCount() : 0;
+        }
+
+        @Override public synchronized V get(Object key) { return super.get(key); }
+        @Override public synchronized V remove(Object key) { return super.remove(key); }
+
+        @Override public synchronized V put(K key, V value) {
+            V previous = super.put(key, value);
+            trimToBudget(key);
+            return previous;
+        }
+
+        synchronized void trimToBudget(K newest) {
+            long total = 0;
+            for (V value : values()) total += bytes(value);
+            if (total <= maxBytes && size() <= maxCount) return;
+            Set<K> visible = visibleKeys.get();
+            Iterator<Map.Entry<K, V>> it = entrySet().iterator();
+            while ((total > maxBytes || size() > maxCount) && it.hasNext()) {
+                Map.Entry<K, V> entry = it.next();
+                if (java.util.Objects.equals(newest, entry.getKey()) || visible.contains(entry.getKey())) continue;
+                total -= bytes(entry.getValue());
+                it.remove();
+            }
+        }
+
+        synchronized void trimUnused() {
+            if (!isEmpty()) keySet().retainAll(visibleKeys.get());
+        }
+
+        synchronized void clearAll() {
+            for (V value : values()) {
+                if (value != null) recycle(bitmapOf.apply(value));
+            }
+            clear();
+        }
+
+        synchronized void clearFailed() {
+            values().removeIf(value -> value == null || !okBmp(bitmapOf.apply(value)));
+        }
     }
 }

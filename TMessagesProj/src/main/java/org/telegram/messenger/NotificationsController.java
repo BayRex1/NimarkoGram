@@ -96,7 +96,9 @@ import org.telegram.ui.Wallet.CurrenciesController;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
@@ -108,9 +110,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+
+import kotlinx.coroutines.Dispatchers;
+import kotlinx.coroutines.ExecutorsKt;
 
 public class NotificationsController extends BaseController implements NotificationCenter.NotificationCenterDelegate {
 
@@ -294,6 +300,8 @@ public class NotificationsController extends BaseController implements Notificat
         dialogsNotificationsFacade = new NotificationsSettingsFacade(currentAccount);
 
         AndroidUtilities.runOnUIThread(() -> {
+            getNotificationCenter().addObserver(this, NotificationCenter.messagesDeleted);
+            getNotificationCenter().addObserver(this, NotificationCenter.removeAllMessagesFromDialog);
             getNotificationCenter().addObserver(this, NotificationCenter.fileLoaded);
         });
     }
@@ -552,7 +560,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     public void removeNotificationsForDialog(long did) {
-        processReadMessages(null, did, 0, Integer.MAX_VALUE, false);
+        processReadMessages(null, did, 0, Integer.MAX_VALUE, false, true);
         LongSparseIntArray dialogsToUpdate = new LongSparseIntArray();
         dialogsToUpdate.put(did, 0);
         processDialogsUpdateRead(dialogsToUpdate);
@@ -620,6 +628,8 @@ public class NotificationsController extends BaseController implements Notificat
                                         && !message.isStoryReactionPush && (!isReactions || message.isReactionPush), true));
                     }
                 }
+                bannerChanged |= invalidateBannerMessages(message -> !message.isStoryReactionPush
+                        && (!isReactions || message.isReactionPush) && pushMessageKey(message) == key && mids.contains(message.getId()));
                 SparseArray<MessageObject> sparseArray = pushMessagesDict.get(key);
                 if (sparseArray == null) {
                     continue;
@@ -666,7 +676,6 @@ public class NotificationsController extends BaseController implements Notificat
                         }
 
                         delayedPushMessages.remove(messageObject);
-                        bannerChanged |= invalidateBannerMessage(messageObject);
                         removePushMessage(index);
                         popupArrayRemove.add(messageObject);
                     }
@@ -683,7 +692,7 @@ public class NotificationsController extends BaseController implements Notificat
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.pushMessagesUpdated);
                 });
             }
-            if (old_unread_count != total_unread_count || bannerChanged) {
+            if (old_unread_count != total_unread_count || bannerChanged || !popupArrayRemove.isEmpty()) {
                 if (!notifyCheck) {
                     delayedPushMessages.clear();
                     showOrUpdateNotification(notifyCheck);
@@ -714,6 +723,7 @@ public class NotificationsController extends BaseController implements Notificat
                 long key = deletedMessages.keyAt(a);
                 long dialogId = -key;
                 long id = deletedMessages.get(key);
+                bannerChanged |= invalidateBannerMessages(message -> message.getDialogId() == dialogId && message.getId() <= id);
                 recordUnreadSnapshotChange(() -> removeSnapshotMessages(message ->
                         message.getDialogId() == dialogId && message.getId() <= id, true));
                 Integer currentCount = pushDialogs.get(dialogId);
@@ -726,7 +736,6 @@ public class NotificationsController extends BaseController implements Notificat
                     MessageObject messageObject = pushMessages.get(c);
                     if (messageObject.getDialogId() == dialogId && messageObject.getId() <= id) {
                         delayedPushMessages.remove(messageObject);
-                        bannerChanged |= invalidateBannerMessage(messageObject);
                         removePushMessage(c--);
                         popupArrayRemove.add(messageObject);
                         newCount--;
@@ -762,7 +771,7 @@ public class NotificationsController extends BaseController implements Notificat
                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.pushMessagesUpdated);
                 });
             }
-            if (old_unread_count != total_unread_count || bannerChanged) {
+            if (old_unread_count != total_unread_count || bannerChanged || !popupArrayRemove.isEmpty()) {
                 if (!notifyCheck) {
                     delayedPushMessages.clear();
                     showOrUpdateNotification(notifyCheck);
@@ -922,9 +931,14 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     public void processReadMessages(LongSparseIntArray inbox, long dialogId, int maxDate, int maxId, boolean isPopup) {
+        processReadMessages(inbox, dialogId, maxDate, maxId, isPopup, false);
+    }
+
+    private void processReadMessages(LongSparseIntArray inbox, long dialogId, int maxDate, int maxId, boolean isPopup, boolean clearDialog) {
         ArrayList<MessageObject> popupArrayRemove = new ArrayList<>(0);
         notificationsQueue.postRunnable(() -> {
-            boolean refreshPendingBanner = pendingBannerEvent != null || visibleBannerEvent != null;
+            boolean refreshPendingBanner = pendingBannerEvent != null || visibleBannerEvent != null || retiringBannerEvent != null;
+            if (clearDialog) invalidateBannerMessages(message -> message.getDialogId() == dialogId);
             if (inbox != null) {
                 for (int b = 0; b < inbox.size(); b++) {
                     long key = inbox.keyAt(b);
@@ -963,6 +977,7 @@ public class NotificationsController extends BaseController implements Notificat
         for (int i = 0; i < pushMessages.size(); i++) {
             MessageObject message = pushMessages.get(i);
             if (matches.test(message)) {
+                onBannerMessageRead(message);
                 removePushMessage(i--);
                 delayedPushMessages.remove(message);
                 popupArrayRemove.add(message);
@@ -1034,9 +1049,12 @@ public class NotificationsController extends BaseController implements Notificat
                     } else {
                         did = 0;
                     }
+                    updateReadBanner(pendingBannerEvent, messageObject);
+                    updateReadBanner(visibleBannerEvent, messageObject);
+                    updateReadBanner(retiringBannerEvent, messageObject);
                     SparseArray<MessageObject> sparseArray = pushMessagesDict.get(did);
                     if (sparseArray == null) {
-                        break;
+                        continue;
                     }
                     MessageObject oldMessage = sparseArray.get(messageObject.getId());
                     if (oldMessage != null && (oldMessage.isReactionPush || oldMessage.isStoryReactionPush)) {
@@ -1434,7 +1452,8 @@ public class NotificationsController extends BaseController implements Notificat
         }
         long randomId = message.messageOwner.random_id;
         MessageObject match = randomId == 0 ? null : fcmRandomMessagesDict.get(randomId);
-        return match != null && match.getDialogId() == message.getDialogId()
+        return match != null && (message.getId() <= 0 || match.getId() <= 0 || message.getId() == match.getId())
+                && match.getDialogId() == message.getDialogId()
                 && match.isStoryReactionPush == message.isStoryReactionPush ? match : null;
     }
 
@@ -1638,6 +1657,7 @@ public class NotificationsController extends BaseController implements Notificat
                     for (int a = 0; a < pushMessages.size(); a++) {
                         MessageObject messageObject = pushMessages.get(a);
                         if (isClearedByDialogRead(messageObject, dialogId)) {
+                            if (dialogsToUpdate.get(dialogId) == reportedCount) onBannerMessageRead(messageObject);
                             removePushMessage(a);
                             a--;
                             delayedPushMessages.remove(messageObject);
@@ -1913,8 +1933,11 @@ public class NotificationsController extends BaseController implements Notificat
         removeSnapshotMessages(message -> message.messageOwner.date <= dismissDate
                 || message.messageOwner.date <= preferences.getInt("dismissDate" + message.getDialogId(), 0), false);
         pushMessages.sort(Comparator.comparingInt((MessageObject message) -> message.messageOwner.date).reversed());
-        delayedPushMessages.retainAll(pushMessages);
-        pendingInAppMessages.retainAll(pushMessages);
+        reconcileUnreadMessages(delayedPushMessages);
+        reconcileUnreadMessages(pendingInAppMessages);
+        reconcileUnreadBanner(pendingBannerEvent);
+        if (visibleBannerEvent != pendingBannerEvent) reconcileUnreadBanner(visibleBannerEvent);
+        reconcileUnreadBanner(retiringBannerEvent);
         storyPushMessages.sort(Comparator.comparingLong(notification -> notification.date));
         updateStoryPushesRunnable();
         int pushDialogsCount = pushDialogs.size();
@@ -1932,10 +1955,39 @@ public class NotificationsController extends BaseController implements Notificat
         if (!token.isCurrent(getMessagesStorage())) {
             return;
         }
-        showOrUpdateNotification(!snapshot.liveAlerted && SystemClock.elapsedRealtime() / 1000 < 60);
+        boolean pendingAlert = pendingBannerEvent != null && pendingBannerEvent.valid();
+        showOrUpdateNotification(!snapshot.liveAlerted && !pendingAlert && SystemClock.elapsedRealtime() / 1000 < 60);
 
         if (showBadgeNumber) {
             setBadge(getTotalAllUnreadCount());
+        }
+    }
+
+    private MessageObject survivingUnreadMessage(MessageObject previous) {
+        if (pushMessages.contains(previous)) return previous;
+        MessageObject restored = findPushMessage(previous);
+        if (restored == null || restored.currentAccount != previous.currentAccount
+                || restored.isReactionPush != previous.isReactionPush
+                || MessageObject.getTopicId(currentAccount, previous.messageOwner, getMessagesController().isForum(previous))
+                != MessageObject.getTopicId(currentAccount, restored.messageOwner, getMessagesController().isForum(restored))) {
+            return null;
+        }
+        return restored;
+    }
+
+    private void reconcileUnreadMessages(ArrayList<MessageObject> list) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            MessageObject restored = survivingUnreadMessage(list.get(i));
+            if (restored == null) list.remove(i);
+            else list.set(i, restored);
+        }
+    }
+
+    private void reconcileUnreadBanner(BannerEvent event) {
+        if (event == null || !event.delivery.isActive()) return;
+        MessageObject restored = survivingUnreadMessage(event.message);
+        if (restored != null && restored != event.message) {
+            replaceBannerMessage(event, event.message, restored);
         }
     }
 
@@ -3565,8 +3617,12 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private void dismissNotification() {
-        pendingInAppMessages.clear();
         cancelBannerDelivery();
+        clearSystemNotifications();
+    }
+
+    private void clearSystemNotifications() {
+        pendingInAppMessages.clear();
         FileLog.d("NotificationsController dismissNotification");
         try {
             notificationManager.cancel(notificationId);
@@ -3601,7 +3657,16 @@ public class NotificationsController extends BaseController implements Notificat
 
     @Override
     public void didReceivedNotification(int id, int account, Object... args) {
-        if (id == NotificationCenter.fileLoaded) {
+        if (id == NotificationCenter.messagesDeleted && account == currentAccount && args.length >= 3
+                && Boolean.FALSE.equals(args[2]) && args[0] instanceof List<?> messages && args[1] instanceof Number channel) {
+            long key = -channel.longValue();
+            ArrayList<?> ids = new ArrayList<>(messages);
+            notificationsQueue.postRunnable(() -> invalidateBannerMessages(message ->
+                    !message.isStoryReactionPush && pushMessageKey(message) == key && ids.contains(message.getId())));
+        } else if (id == NotificationCenter.removeAllMessagesFromDialog && account == currentAccount && args.length >= 2
+                && Boolean.FALSE.equals(args[1]) && args[0] instanceof Long did) {
+            notificationsQueue.postRunnable(() -> invalidateBannerMessages(message -> message.getDialogId() == did));
+        } else if (id == NotificationCenter.fileLoaded) {
             String path = (String) args[0];
             notificationsQueue.postRunnable(() -> {
                 if (pendingVoiceLoads.remove(path)) {
@@ -4495,7 +4560,7 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private int bannerDeliveryGeneration;
-    private BannerEvent pendingBannerEvent, visibleBannerEvent;
+    private BannerEvent pendingBannerEvent, visibleBannerEvent, retiringBannerEvent;
     private final ArrayList<MessageObject> pendingInAppMessages = new ArrayList<>();
 
     private final class BannerEvent {
@@ -4508,20 +4573,31 @@ public class NotificationsController extends BaseController implements Notificat
             this.message = message; this.owner = owner; this.loginSession = loginSession; this.privacy = privacy;
             dialogId = message.getDialogId();
             topicId = MessageObject.getTopicId(currentAccount, message.messageOwner, getMessagesController().isForum(message));
+            var access = dialogId < 0 ? app.nimarkogram.messenger.feed.NativeFeedSources.accessStamp(currentAccount, dialogId) : null;
             delivery = new InAppNotifications.Delivery(getInAppChannelHint(message),
-                    () -> privacy == bannerPrivacyRevision.get(), pendingInAppSession);
+                    () -> privacy == bannerPrivacyRevision.get() && (access == null || access.equals(
+                            app.nimarkogram.messenger.feed.NativeFeedSources.accessStamp(currentAccount, dialogId))), pendingInAppSession);
             delivery.setMentionSender(bannerMentionSender(message));
             previewAllowed = InAppNotifications.canPreview(currentAccount, dialogId, topicId, delivery.channelHint);
         }
 
+        private boolean hasBannerMessage() {
+            if (message.deleted) return false;
+            if (pushMessages.contains(message)) return true;
+            if (!delivery.hasVisibleFrame()) return false;
+            SharedPreferences prefs = getAccountInstance().getNotificationsSettings();
+            return message.messageOwner.date > prefs.getInt("dismissDate", 0)
+                    && message.messageOwner.date > prefs.getInt("dismissDate" + dialogId, 0);
+        }
+
         boolean valid() {
-            return delivery.isActive() && InAppNotifications.isCurrent(currentAccount, owner, loginSession)
+            return delivery.isActive() && delivery.isInCurrentForeground() && InAppNotifications.isCurrent(currentAccount, owner, loginSession)
                     && (SharedConfig.showNotificationsForAllAccounts || currentAccount == UserConfig.selectedAccount)
-                    && privacy == bannerPrivacyRevision.get()
-                    && previewAllowed == InAppNotifications.canPreview(currentAccount, dialogId, topicId, delivery.channelHint)
-                    && pushMessages.contains(message)
+                    && delivery.canRetainPrivacy() && InAppNotifications.channelAccessAllowed(currentAccount, dialogId)
+                    && (!previewAllowed || InAppNotifications.canPreview(currentAccount, dialogId, topicId, delivery.channelHint))
+                    && hasBannerMessage()
                     && InAppNotifications.canNotifyDelivery(currentAccount, dialogId, topicId, delivery)
-                    && (delivery.wasHandled() || isInAppNotificationEligible(message, delivery.channelHint));
+                    && (delivery.wasHandled() || isBannerMessageEligible(message, delivery.channelHint, delivery.wasPresented()));
         }
     }
 
@@ -4529,7 +4605,9 @@ public class NotificationsController extends BaseController implements Notificat
         int index = pendingInAppMessages.indexOf(oldMessage);
         if (index >= 0) pendingInAppMessages.set(index, message);
         boolean owned = pendingBannerEvent != null && pendingBannerEvent.message == oldMessage
-                || visibleBannerEvent != null && visibleBannerEvent.message == oldMessage;
+                || visibleBannerEvent != null && visibleBannerEvent.message == oldMessage
+                || retiringBannerEvent != null && retiringBannerEvent.message == oldMessage && retiringBannerEvent.delivery.isRetiring();
+        replaceBannerMessage(retiringBannerEvent, oldMessage, message);
         replaceBannerMessage(pendingBannerEvent, oldMessage, message);
         if (visibleBannerEvent != pendingBannerEvent) replaceBannerMessage(visibleBannerEvent, oldMessage, message);
         return owned;
@@ -4544,15 +4622,22 @@ public class NotificationsController extends BaseController implements Notificat
         }
         event.delivery.setMentionSender(bannerMentionSender(message));
         event.message = message;
-        if (!event.valid() || !isInAppNotificationEligible(message, event.delivery.channelHint)) {
+        if (!event.valid() || !isBannerMessageEligible(message, event.delivery.channelHint, event.delivery.wasPresented())) {
             event.delivery.cancel();
             return;
         }
         try {
             InAppNotifications.Content content = createInAppNotificationContent(message, event.delivery.channelHint);
             InAppNotifications.Content previous = event.delivery.getContent();
+            if (previous != null && !previous.preview && content.preview) {
+                content = new InAppNotifications.Content(content.messageId, content.randomId, previous.title, previous.text, false);
+            }
             if (previous != null && previous.preview != content.preview) event.delivery.cancel();
-            else event.delivery.setContent(content);
+            else if (previous == null || previous.messageId != content.messageId || content.messageId == 0 && previous.randomId != content.randomId
+                    || !TextUtils.equals(previous.title, content.title) || !TextUtils.equals(previous.text, content.text)) {
+                if (event == retiringBannerEvent) event.delivery.cancel();
+                else event.delivery.setContent(content);
+            }
         } catch (RuntimeException e) {
             event.delivery.cancel();
             if (BuildVars.LOGS_ENABLED) FileLog.e(e);
@@ -4594,7 +4679,7 @@ public class NotificationsController extends BaseController implements Notificat
         return new Runnable() {
             @Override public void run() {
                 if (pendingBannerEvent != event || bannerDelivery != bannerDeliveryGeneration || delivery.isComplete()) return;
-                long remaining = timeoutAt + delivery.getArchiveWaitMillis() - SystemClock.elapsedRealtime();
+                long remaining = timeoutAt + delivery.getPresentationWaitMillis() - SystemClock.elapsedRealtime();
                 if (remaining > 0) {
                     notificationsQueue.postRunnable(this, remaining);
                 } else if (delivery.complete()) {
@@ -4606,19 +4691,43 @@ public class NotificationsController extends BaseController implements Notificat
         };
     }
 
-    private boolean invalidateBannerMessage(MessageObject message) {
+    private void updateReadBanner(BannerEvent event, MessageObject message) {
+        if (event == null || event.dialogId != message.getDialogId() || !event.delivery.hasVisibleFrame()
+                || pushMessages.contains(event.message) || event.message.isReactionPush || message.isReactionPush || message.isStoryReactionPush) return;
+        MessageObject previous = event.message;
+        boolean sameId = message.getId() != 0 && message.getId() == previous.getId();
+        boolean sameRandomId = (message.getId() == 0 || previous.getId() == 0) && message.messageOwner.random_id != 0
+                && message.messageOwner.random_id == previous.messageOwner.random_id;
+        if (sameId || sameRandomId) replaceBannerMessage(event, previous, message);
+    }
+
+    private void onBannerMessageRead(MessageObject message) {
+        if (pendingBannerEvent != null && pendingBannerEvent.message == message) pendingBannerEvent.delivery.onMessageRead();
+        if (visibleBannerEvent != null && visibleBannerEvent.message == message) visibleBannerEvent.delivery.onMessageRead();
+        if (retiringBannerEvent != null && retiringBannerEvent.message == message) retiringBannerEvent.delivery.onMessageRead();
+        pendingInAppMessages.remove(message);
+    }
+
+    private boolean invalidateBannerMessages(Predicate<MessageObject> matches) {
         boolean affected = false;
-        if (pendingBannerEvent != null && pendingBannerEvent.message == message) {
+        if (pendingBannerEvent != null && matches.test(pendingBannerEvent.message)) {
             pendingBannerEvent.delivery.cancel(); pendingBannerEvent = null; affected = true;
         }
-        if (visibleBannerEvent != null && visibleBannerEvent.message == message) {
+        if (visibleBannerEvent != null && matches.test(visibleBannerEvent.message)) {
             visibleBannerEvent.delivery.cancel(); visibleBannerEvent = null; affected = true;
         }
-        pendingInAppMessages.remove(message);
+        if (retiringBannerEvent != null && matches.test(retiringBannerEvent.message)) {
+            retiringBannerEvent.delivery.cancel(); retiringBannerEvent = null; affected = true;
+        }
+        pendingInAppMessages.removeIf(matches);
         return affected;
     }
 
     private void pruneBannerEvents() {
+        if (retiringBannerEvent != null && (!retiringBannerEvent.delivery.isRetiring() || !retiringBannerEvent.valid())) {
+            retiringBannerEvent.delivery.cancel();
+            retiringBannerEvent = null;
+        }
         if (pendingBannerEvent != null && !pendingBannerEvent.valid()) {
             pendingBannerEvent.delivery.cancel(); pendingBannerEvent = null;
         }
@@ -4628,7 +4737,14 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private void retainVisibleBanner(BannerEvent event) {
-        if (visibleBannerEvent != null && visibleBannerEvent != event) visibleBannerEvent.delivery.cancel();
+        if (visibleBannerEvent != null && visibleBannerEvent != event) {
+            if (visibleBannerEvent.delivery.isRetiring()) {
+                if (retiringBannerEvent != null) retiringBannerEvent.delivery.cancel();
+                retiringBannerEvent = visibleBannerEvent;
+            } else {
+                visibleBannerEvent.delivery.cancel();
+            }
+        }
         visibleBannerEvent = event;
         if (pendingBannerEvent == event) pendingBannerEvent = null;
     }
@@ -4636,7 +4752,8 @@ public class NotificationsController extends BaseController implements Notificat
         ++bannerDeliveryGeneration;
         if (pendingBannerEvent != null) pendingBannerEvent.delivery.cancel();
         if (visibleBannerEvent != null) visibleBannerEvent.delivery.cancel();
-        pendingBannerEvent = visibleBannerEvent = null;
+        if (retiringBannerEvent != null) retiringBannerEvent.delivery.cancel();
+        pendingBannerEvent = visibleBannerEvent = retiringBannerEvent = null;
     }
 
     private void showOrUpdateNotification(boolean notifyAboutLast) {
@@ -4660,8 +4777,13 @@ public class NotificationsController extends BaseController implements Notificat
         final long bannerPrivacy = bannerPrivacyRevision.get();
         final long bannerSession = app.nimarkogram.messenger.notifications.InAppNotifications.session(currentAccount);
         final long bannerOwner = getUserConfig().getClientUserId();
-        if (!getUserConfig().isClientActivated() || pushMessages.isEmpty() && storyPushMessages.isEmpty() || !SharedConfig.showNotificationsForAllAccounts && currentAccount != UserConfig.selectedAccount) {
+        if (!getUserConfig().isClientActivated() || !SharedConfig.showNotificationsForAllAccounts && currentAccount != UserConfig.selectedAccount) {
             dismissNotification();
+            return;
+        }
+        if (pushMessages.isEmpty() && storyPushMessages.isEmpty()) {
+            pruneBannerEvents();
+            clearSystemNotifications();
             return;
         }
         try {
@@ -4740,7 +4862,9 @@ public class NotificationsController extends BaseController implements Notificat
             SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
             int dismissDate = preferences.getInt("dismissDate", 0);
             if (!lastMessageObject.isStoryPush && lastMessageObject.messageOwner.date <= dismissDate) {
-                dismissNotification();
+                invalidateBannerMessages(message -> message.messageOwner.date <= dismissDate);
+                clearSystemNotifications();
+                pruneBannerEvents();
                 return;
             }
 
@@ -4950,14 +5074,15 @@ public class NotificationsController extends BaseController implements Notificat
                             if (visibleBannerEvent != event) delivery.cancel();
                             return;
                         }
-                        if (!event.valid() || !isInAppNotificationEligible(event.message, delivery.channelHint)) {
+                        if (!event.valid() || !isBannerMessageEligible(event.message, delivery.channelHint, handled && delivery.wasPresented())) {
                             delivery.cancel();
                             pendingBannerEvent = null;
                             showOrUpdateNotification(false);
                             return;
                         }
-                        if (handled && delivery.wasPresented() && InAppNotifications.isAvailable()) retainVisibleBanner(event);
+                        if (handled && delivery.wasPresented()) retainVisibleBanner(event);
                         else { delivery.cancel(); pendingBannerEvent = null; }
+                        if (delivery.wasReadOnScreen() || !pushMessages.contains(event.message)) return;
                         showOrUpdateNotification(nativeAlertAllowed, handled, event.message);
                     });
                 })) {
@@ -5332,8 +5457,11 @@ public class NotificationsController extends BaseController implements Notificat
     }
 
     private boolean isInAppNotificationEligible(MessageObject message, Boolean channelHint) {
-        if (!InAppNotifications.canFinishPendingDelivery()
-                || !getAccountInstance().getNotificationsSettings().getBoolean("EnableInAppPopup", true)
+        return InAppNotifications.canFinishPendingDelivery() && isBannerMessageEligible(message, channelHint, false);
+    }
+
+    private boolean isBannerMessageEligible(MessageObject message, Boolean channelHint, boolean presented) {
+        if (!getAccountInstance().getNotificationsSettings().getBoolean("EnableInAppPopup", true)
                 || MediaController.getInstance().isRecordingAudio()
                 || message == null || message.messageOwner == null || message.messageOwner.peer_id == null
                 || isSilentMessage(message) || message.isStoryPush || message.isStoryMentionPush
@@ -5342,10 +5470,11 @@ public class NotificationsController extends BaseController implements Notificat
         int date = message.messageOwner.date;
         int age = getConnectionsManager().getCurrentTime() - date;
         SharedPreferences preferences = getAccountInstance().getNotificationsSettings();
-        if (age < -5 || age > 120 || date <= preferences.getInt("dismissDate", 0)
+        if (!presented && (age < -5 || age > 120) || date <= preferences.getInt("dismissDate", 0)
                 || date <= preferences.getInt("dismissDate" + dialogId, 0)) return false;
         long topicId = MessageObject.getTopicId(currentAccount, message.messageOwner, getMessagesController().isForum(message));
-        if (!InAppNotifications.canNotifyMessage(currentAccount, dialogId, topicId, channelHint, bannerMentionSender(message))
+        if (!InAppNotifications.channelAccessAllowed(currentAccount, dialogId)
+                || !InAppNotifications.canNotifyMessage(currentAccount, dialogId, topicId, channelHint, bannerMentionSender(message))
                 || !preferences.getBoolean("sound_enabled_" + getSharedPrefKey(dialogId, topicId), true)) return false;
         long senderId = message.isFromUser() ? message.getFromChatId() : dialogId > 0 ? dialogId : 0;
         return !AppConfig.silenceNonContacts || senderId <= 0
@@ -5501,6 +5630,122 @@ public class NotificationsController extends BaseController implements Notificat
             notificationBuilder.setChannelId(validateChannelId(dialogId, topicId, chatName, vibrationPattern, ledColor, sound, importance, isDefault, isInApp, isSilent, chatType));
             notificationManager.notify(notificationId, notificationBuilder.build());
         }
+    }
+
+    private static void deleteNotificationPreview(File file) {
+        if (file == null) return;
+        try {
+            file.delete();
+        } catch (SecurityException e) {
+            FileLog.e(e);
+        }
+    }
+
+    private File createSpoilerPreview(File source) {
+        Bitmap sample = null;
+        Bitmap preview = null;
+        File pending = null;
+        try {
+            if (!source.isFile()) return null;
+            File dir = ApplicationLoader.getFilesDirFixed("cache/notification-previews");
+            File[] files = dir == null ? null : dir.listFiles();
+            if (files == null) return null;
+            int count = files.length;
+            long stale = System.currentTimeMillis() - 60_000;
+            for (File file : files) {
+                if (file.getName().startsWith("spoiler-") && file.lastModified() < stale && file.delete()) count--;
+            }
+            if (count >= 32) return null;
+
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(source.getPath(), options);
+            int width = options.outWidth, height = options.outHeight;
+            if (width <= 0 || height <= 0) return null;
+            int longest = Math.max(width, height);
+            options.inJustDecodeBounds = false;
+            options.inMutable = true;
+            options.inSampleSize = 1;
+            while (longest > 32L * options.inSampleSize) options.inSampleSize *= 2;
+            sample = BitmapFactory.decodeFile(source.getPath(), options);
+            if (sample == null || !sample.isMutable() || sample.getConfig() != Bitmap.Config.ARGB_8888) return null;
+            int w = sample.getWidth(), h = sample.getHeight();
+            if (w > 32 || h > 32) return null;
+            int[] before = new int[w * h], after = new int[w * h];
+            sample.getPixels(before, 0, w, 0, 0, w, h);
+            Utilities.stackBlurBitmap(sample, 10);
+            sample.getPixels(after, 0, w, 0, 0, w, h);
+            if (Arrays.equals(before, after)) return null;
+
+            float scale = Math.min(1f, 512f / longest);
+            preview = Bitmap.createBitmap(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)), Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(preview);
+            Rect bounds = new Rect(0, 0, preview.getWidth(), preview.getHeight());
+            canvas.drawBitmap(sample, null, bounds, new Paint(Paint.FILTER_BITMAP_FLAG));
+            mediaSpoilerEffect.setColor(ColorUtils.setAlphaComponent(Color.WHITE, (int) (255 * 0.325f)));
+            mediaSpoilerEffect.setBounds(bounds);
+            mediaSpoilerEffect.draw(canvas);
+            pending = File.createTempFile("spoiler-", ".jpg", dir);
+            try (FileOutputStream stream = new FileOutputStream(pending)) {
+                if (!preview.compress(Bitmap.CompressFormat.JPEG, 95, stream)) return null;
+            }
+            if (pending.length() == 0) return null;
+            File ready = pending;
+            pending = null;
+            return ready;
+        } catch (IOException | SecurityException | IllegalStateException | IllegalArgumentException e) {
+            if (BuildVars.LOGS_ENABLED) FileLog.d("Notification spoiler preview unavailable");
+            return null;
+        } finally {
+            if (sample != null) sample.recycle();
+            if (preview != null) preview.recycle();
+            deleteNotificationPreview(pending);
+        }
+    }
+
+    private Uri grantNotificationImage(File source, boolean spoiler) {
+        final Context context = ApplicationLoader.applicationContext;
+        final android.os.Handler handler = ApplicationLoader.applicationHandler;
+        if (source == null || handler == null) return null;
+        final Executor io = ExecutorsKt.asExecutor(Dispatchers.getIO());
+        final File preview = spoiler ? createSpoilerPreview(source) : null;
+        final File attach = spoiler ? preview : source;
+        if (attach == null) return null;
+        final Uri uri;
+        try {
+            if (attach.isFile()) {
+                uri = FileProvider.getUriForFile(context, ApplicationLoader.getApplicationId() + ".provider", attach);
+            } else if (!spoiler && getFileLoader().isLoadingFile(attach.getName())) {
+                uri = new Uri.Builder().scheme("content")
+                        .authority(NotificationImageProvider.getAuthority())
+                        .appendPath("msg_media_raw")
+                        .appendPath(currentAccount + "")
+                        .appendPath(attach.getName())
+                        .appendQueryParameter("final_path", attach.getAbsolutePath())
+                        .build();
+            } else {
+                deleteNotificationPreview(preview);
+                return null;
+            }
+            context.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
+            deleteNotificationPreview(preview);
+            return null;
+        }
+        final Runnable cleanup = () -> {
+            try {
+                context.revokeUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
+                FileLog.e(e);
+            } finally {
+                deleteNotificationPreview(preview);
+            }
+        };
+        if (!handler.postDelayed(() -> io.execute(cleanup), 20_000)) {
+            io.execute(cleanup);
+            return null;
+        }
+        return uri;
     }
 
     @SuppressLint("InlinedApi")
@@ -6058,85 +6303,14 @@ public class NotificationsController extends BaseController implements Notificat
                         boolean setPhoto = false;
                         if (preview[0] && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !((ActivityManager) ApplicationLoader.applicationContext.getSystemService(Context.ACTIVITY_SERVICE)).isLowRamDevice()) {
                             if (!waitingForPasscode && !messageObject.isSecretMedia() && (messageObject.type == MessageObject.TYPE_PHOTO || messageObject.isSticker())) {
-                                File attach = getFileLoader().getPathToMessage(messageObject.messageOwner);
-                                File blurredAttach;
-                                if (attach.exists() && messageObject.hasMediaSpoilers()) {
-                                    blurredAttach = new File(attach.getParentFile(), attach.getName() + ".blur.jpg");
-                                    if (!blurredAttach.exists()) {
-                                        try {
-                                            Bitmap bitmap = BitmapFactory.decodeFile(attach.getAbsolutePath());
-
-                                            Bitmap blurBitmap = Utilities.stackBlurBitmapMax(bitmap);
-                                            bitmap.recycle();
-
-                                            Bitmap scaledBitmap = Bitmap.createScaledBitmap(blurBitmap, bitmap.getWidth(), bitmap.getHeight(), true);
-                                            Utilities.stackBlurBitmap(scaledBitmap, 5);
-                                            blurBitmap.recycle();
-
-                                            Canvas canvas = new Canvas(scaledBitmap);
-                                            int sColor = Color.WHITE;
-                                            mediaSpoilerEffect.setColor(ColorUtils.setAlphaComponent(sColor, (int) (Color.alpha(sColor) * 0.325f)));
-                                            mediaSpoilerEffect.setBounds(0, 0, scaledBitmap.getWidth(), scaledBitmap.getHeight());
-                                            mediaSpoilerEffect.draw(canvas);
-
-                                            FileOutputStream fos = new FileOutputStream(blurredAttach);
-                                            scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 100, fos);
-                                            fos.close();
-
-                                            scaledBitmap.recycle();
-
-                                            attach = blurredAttach;
-                                        } catch (Exception e) {
-                                            FileLog.e(e);
-                                        }
-                                    }
-                                } else {
-                                    blurredAttach = null;
-                                }
-                                NotificationCompat.MessagingStyle.Message msg = new NotificationCompat.MessagingStyle.Message(message, ((long) messageObject.messageOwner.date) * 1000L, person);
-                                String mimeType = messageObject.isSticker() ? "image/webp" : "image/jpeg";
-                                Uri uri;
-                                if (attach.exists()) {
-                                    try {
-                                        uri = FileProvider.getUriForFile(ApplicationLoader.applicationContext, ApplicationLoader.getApplicationId() + ".provider", attach);
-                                    } catch (Exception e) {
-                                        FileLog.e(e);
-                                        uri = null;
-                                    }
-                                } else if (getFileLoader().isLoadingFile(attach.getName())) {
-                                    Uri.Builder _uri = new Uri.Builder()
-                                            .scheme("content")
-                                            .authority(NotificationImageProvider.getAuthority())
-                                            .appendPath("msg_media_raw")
-                                            .appendPath(currentAccount + "")
-                                            .appendPath(attach.getName())
-                                            .appendQueryParameter("final_path", attach.getAbsolutePath());
-                                    uri = _uri.build();
-                                } else {
-                                    uri = null;
-                                }
+                                boolean spoiler = messageObject.hasMediaSpoilers();
+                                Uri uri = grantNotificationImage(getFileLoader().getPathToMessage(messageObject.messageOwner), spoiler);
                                 if (uri != null) {
-                                    msg.setData(mimeType, uri);
+                                    NotificationCompat.MessagingStyle.Message msg = new NotificationCompat.MessagingStyle.Message(message, ((long) messageObject.messageOwner.date) * 1000L, person);
+                                    msg.setData(!spoiler && messageObject.isSticker() ? "image/webp" : "image/jpeg", uri);
                                     messagingStyle.addMessage(msg);
-                                    Uri uriFinal = uri;
-                                    ApplicationLoader.applicationContext.grantUriPermission("com.android.systemui", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                    AndroidUtilities.runOnUIThread(() -> {
-                                        try {
-                                            ApplicationLoader.applicationContext.revokeUriPermission(uriFinal, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                                        } catch (Exception e) {
-                                            FileLog.e(e);
-                                        }
-                                        try {
-                                            if (blurredAttach != null) {
-                                                blurredAttach.delete();
-                                            }
-                                        } catch (Exception e) {
-                                            FileLog.e(e);
-                                        }
-                                    }, 20_000);
 
                                     if (!TextUtils.isEmpty(messageObject.caption)) {
-                                        // NM_PWD: braille-mask captions for locked / encrypted dialog notifications.
                                         CharSequence captionPreview = messageObject.caption;
                                         if (captionPreview != null && captionPreview.toString().contains("$")) {
                                             captionPreview = app.nimarkogram.messenger.utils.LatexHelper.cleanForPreview(captionPreview.toString());
@@ -6349,7 +6523,6 @@ public class NotificationsController extends BaseController implements Notificat
                 if (!waitingForPasscode && !dialogKey.story && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)) {
                     builder.addAction(readAction);
                 }
-                // NG: quick-react from the notification with the user's default reaction.
                 if (app.nimarkogram.messenger.AppConfig.notificationReactions
                         && !waitingForPasscode && !dialogKey.story && maxId != 0
                         && (lastMessageObject == null || !lastMessageObject.isStoryReactionPush)) {
@@ -6357,9 +6530,6 @@ public class NotificationsController extends BaseController implements Notificat
                     if (dtReaction == null || dtReaction.isEmpty()) {
                         dtReaction = MediaDataController.getInstance(currentAccount).getDoubleTapReaction();
                     }
-                    // Premium guard (per-account): a non-Premium account can't send a custom/premium
-                    // emoji reaction. On a non-Premium account fall back to a standard reaction; if
-                    // none, drop the quick-react button.
                     if (dtReaction != null && dtReaction.startsWith("animated_")
                             && !UserConfig.getInstance(currentAccount).isPremium()) {
                         dtReaction = MediaDataController.getInstance(currentAccount).getDoubleTapReaction();
@@ -6375,13 +6545,8 @@ public class NotificationsController extends BaseController implements Notificat
                         reactIntent.putExtra("reaction", dtReaction);
                         reactIntent.putExtra("notification_id", internalId);
                         PendingIntent reactPendingIntent = PendingIntent.getBroadcast(ApplicationLoader.applicationContext, internalId, reactIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-                        // Render with Telegram's own emoji art (device font renders some glyphs broken).
-                        // For a custom emoji resolve its base emoji char; render to a bitmap action icon.
                         String reactEmojiChar;
                         if (dtReaction.startsWith("animated_")) {
-                            // Prefer the base emoji stored when the user picked it (reliable on a cold
-                            // push when the custom-emoji document isn't cached); fall back to a live
-                            // document lookup. Every premium emoji maps to a standard base emoji (alt).
                             reactEmojiChar = dtReaction.equals(app.nimarkogram.messenger.AppConfig.getNotificationReaction(currentAccount))
                                     ? app.nimarkogram.messenger.AppConfig.getNotificationReactionEmoji(currentAccount) : null;
                             if (reactEmojiChar == null || reactEmojiChar.isEmpty()) {

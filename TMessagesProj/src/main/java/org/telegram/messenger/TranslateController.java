@@ -38,6 +38,7 @@ import org.telegram.ui.Components.Bulletin;
 import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.TranslateAlert2;
 import org.telegram.ui.LaunchActivity;
+import org.telegram.ui.NewsSettings;
 import org.telegram.ui.PremiumPreviewFragment;
 import org.telegram.ui.RestrictedLanguagesSelectActivity;
 
@@ -255,6 +256,81 @@ public class TranslateController extends BaseController {
         }
         saveTranslatingDialogsCache();
         return notified;
+    }
+
+
+    private static class NewsTranslation {
+        NewsSettings.Owner owner;
+        int editDate;
+        String from, to;
+        TLRPC.TL_textWithEntities text;
+    }
+
+    private final java.util.LinkedHashMap<String, NewsTranslation> newsTranslations = new java.util.LinkedHashMap<String, NewsTranslation>(16, .75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<String, NewsTranslation> eldest) {
+            return size() > 100;
+        }
+    };
+
+    public void openedNewsTranslation(MessageObject post, String from, String to) {
+        if (post == null || post.currentAccount != currentAccount || post.messageOwner == null || TextUtils.isEmpty(from) || TextUtils.isEmpty(to) || from.equals(to)) return;
+        final TLRPC.Message m = post.messageOwner;
+        if (m.translatedText == null || TextUtils.isEmpty(m.translatedText.text) || !to.equals(m.translatedToLanguage)) return;
+        final long dialogId = post.getDialogId();
+        final NewsTranslation t = new NewsTranslation();
+        t.owner = NewsSettings.Owner.capture(currentAccount);
+        t.editDate = m.edit_date;
+        t.from = from;
+        t.to = to;
+        t.text = m.translatedText;
+        synchronized (newsTranslations) {
+            if (!t.owner.current(currentAccount)) return;
+            newsTranslations.put(dialogId + "_" + m.id, t);
+        }
+        if (!getUserConfig().isPremium() || !isChatTranslateEnabled() || !isFeatureAvailable(dialogId)) return;
+        if (translatingDialogs.indexOfKey(dialogId) >= 0 || isTranslateDialogHidden(dialogId) || isLanguageRestricted(from)) return;
+        synchronized (this) {
+            translatableDialogs.add(dialogId);
+            detectedDialogLanguage.put(dialogId, from);
+            if (!to.equals(getDialogTranslateTo(dialogId))) translateDialogLanguage.put(dialogId, to);
+            translatingDialogs.put(dialogId, true);
+        }
+        saveTranslatingDialogsCache();
+        ArrayList<MessageObject> dialogMessages = messagesController.dialogMessage.get(dialogId);
+        if (dialogMessages != null) {
+            for (MessageObject dialogMessage : dialogMessages) {
+                if (dialogMessage != null && applyNewsTranslation(dialogMessage.messageOwner) && dialogMessage.updateTranslation()) {
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.updateInterfaces, 0);
+                }
+            }
+        }
+        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.dialogTranslate, dialogId, true);
+    }
+
+    public boolean applyNewsTranslation(TLRPC.Message m) {
+        if (m == null || m.id <= 0) return false;
+        final NewsTranslation t;
+        synchronized (newsTranslations) {
+            if (newsTranslations.isEmpty()) return false;
+            t = newsTranslations.get(MessageObject.getDialogId(m) + "_" + m.id);
+        }
+        if (t == null || t.editDate != m.edit_date || !t.owner.current(currentAccount)) return false;
+        if (m.translatedText != null && t.to.equals(m.translatedToLanguage)) return false;
+        if (!t.to.equals(getDialogTranslateTo(MessageObject.getDialogId(m)))) return false;
+        m.translatedText = t.text;
+        m.translatedToLanguage = t.to;
+        m.translatedPoll = null;
+        if (m.originalLanguage == null) m.originalLanguage = t.from;
+        getMessagesStorage().updateMessageCustomParams(MessageObject.getDialogId(m), m);
+        return true;
+    }
+
+    public TLRPC.TL_textWithEntities newsTranslationText(TLRPC.Message m) {
+        synchronized (newsTranslations) {
+            NewsTranslation t = newsTranslations.get(MessageObject.getDialogId(m) + "_" + m.id);
+            return t != null && t.editDate == m.edit_date && t.owner.current(currentAccount) ? t.text : null;
+        }
     }
 
     private int hash(MessageObject messageObject) {
@@ -733,6 +809,11 @@ public class TranslateController extends BaseController {
                         }
                         NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslated, finalMessageObject);
                     });
+                } else if (!(finalMessageObject.messageOwner.voiceTranscriptionOpen && finalMessageObject.messageOwner.voiceTranscriptionFinal) && applyNewsTranslation(finalMessageObject.messageOwner)) {
+                    if (keepReply) {
+                        keepReplyMessage(finalMessageObject);
+                    }
+                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.messageTranslated, finalMessageObject);
                 } else {
                     pushToTranslate(finalMessageObject, language, (isTranscription, id, text, lang) -> {
                         if (finalMessageObject.getId() != id) {
@@ -870,6 +951,9 @@ public class TranslateController extends BaseController {
 
 
     public synchronized void cleanup() {
+        synchronized (newsTranslations) {
+            newsTranslations.clear();
+        }
         cancelAllTranslations();
         resetTranslatingDialogsCache();
 

@@ -1,5 +1,6 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
+/* Copyright github.com/arsLan4k1390, 2022-2026. Licensed under GNU GPL v2 or later. */
 
 package app.nimarkogram.messenger.preferences;
 
@@ -51,7 +52,7 @@ public class MessagesPreferencesActivity extends UniversalPreferencesActivity {
         items.add(UItem.asHeader(getString(R.string.NM_Header_ChatView)));
         items.add(asPlainSettingsRowWithSubtitle(messageMenuRow, getString(R.string.NM_MessageMenu),
                 getString(R.string.NM_SettingsSummaryMessageMenu)));
-        items.add(asPlainSettingsRow(messageSizeRow, getString(R.string.NM_Messages_Size)));
+        items.add(asPlainSettingsRow(messageSizeRow, getString(R.string.NM_PV_MediaTitle)));
         items.add(asPlainSettingsRowWithSubtitle(directShareRow, getString(R.string.DirectShare),
                 getString(R.string.DirectShareInfo)));
         items.add(SettingsHelper.asSwitchCG(showForwardDateRow, getString(R.string.NM_ForwardMsgDate))
@@ -108,44 +109,36 @@ public class MessagesPreferencesActivity extends UniversalPreferencesActivity {
             showDirectShareConfigurator(this);
         } else if (item.id == showForwardDateRow) {
             AppConfig.toggleMsgForwardDate();
-            updateCheckState(view, AppConfig.msgForwardDate);
+            SettingsHelper.updateCheckState(item, view, AppConfig.msgForwardDate);
         } else if (item.id == pencilIconForEditedRow) {
             AppConfig.toggleShowPencilIcon();
-            updateCheckState(view, AppConfig.showPencilIcon);
+            SettingsHelper.updateCheckState(item, view, AppConfig.showPencilIcon);
         } else if (item.id == messageFilterRow) {
             presentFragment(new MessageFiltersPreferencesActivity());
         } else if (item.id == leftBottomBtnRow) {
-            showLeftBottomButtonSelector(() -> SettingsHelper.updateButtonValue(view, getLeftBottomButtonValue()));
+            showLeftBottomButtonSelector(this::updateItemsAfterToggle);
         } else if (item.id == doubleTapRow) {
-            showDoubleTapSelector(() -> SettingsHelper.updateButtonValue(view, getDoubleTapActionValue()));
+            showDoubleTapSelector(this::updateItemsAfterToggle);
         } else if (item.id == slideActionRow) {
-            showSlideActionSelector(() -> SettingsHelper.updateButtonValue(view, getSlideActionValue()));
+            showSlideActionSelector(this::updateItemsAfterToggle);
         } else if (item.id == deleteForAllRow) {
             AppConfig.toggleDeleteForAll();
-            updateCheckState(view, AppConfig.deleteForAll);
+            SettingsHelper.updateCheckState(item, view, AppConfig.deleteForAll);
         } else if (item.id == reactionsOverlayRow) {
             AppConfig.toggleDisableReactionsOverlay();
-            updateCheckState(view, AppConfig.disableReactionsOverlay);
-
-            showRestartBulletin();
+            SettingsHelper.updateCheckState(item, view, AppConfig.disableReactionsOverlay);
         } else if (item.id == reactionAnimationRow) {
             AppConfig.toggleDisableReactionAnim();
-            updateCheckState(view, AppConfig.disableReactionAnim);
-
-            showRestartBulletin();
+            SettingsHelper.updateCheckState(item, view, AppConfig.disableReactionAnim);
         } else if (item.id == tapsOnPremiumStickersRow) {
             AppConfig.toggleDisablePremStickAnim();
-            updateCheckState(view, AppConfig.disablePremStickAnim);
-
-            showRestartBulletin();
+            SettingsHelper.updateCheckState(item, view, AppConfig.disablePremStickAnim);
         } else if (item.id == premiumStickersAutoplayRow) {
             AppConfig.toggleDisablePremStickAutoPlay();
-            updateCheckState(view, AppConfig.disablePremStickAutoPlay);
-
-            showRestartBulletin();
+            SettingsHelper.updateCheckState(item, view, AppConfig.disablePremStickAutoPlay);
         } else if (item.id == gifSpoilersRow) {
             AppConfig.toggleGifSpoilers();
-            updateCheckState(view, AppConfig.gifSpoilers);
+            SettingsHelper.updateCheckState(item, view, AppConfig.gifSpoilers);
         }
     }
 

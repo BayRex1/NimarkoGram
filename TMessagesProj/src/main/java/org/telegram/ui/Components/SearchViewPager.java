@@ -102,6 +102,10 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     private boolean dispatchingSearchDiff;
     private boolean searchRefreshPosted;
     private boolean searchRefreshPending;
+    private int pendingSearchPage = -1;
+    private int pendingSearchFilter;
+    private OneShotPreDrawListener pendingPageLayout;
+    private final Runnable requestSearchPage = this::loadVisibleSearchPage;
     private final Runnable searchRefreshRunnable = () -> {
         if (!searchRefreshPosted) {
             return;
@@ -173,6 +177,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     DialogsActivity parent;
 
     String lastSearchString;
+    private boolean dialogsSearchDirty;
     private FilteredSearchView.Delegate filteredSearchViewDelegate;
     private FilteredSearchView noMediaFiltersSearchView;
     private int keyboardSize;
@@ -183,7 +188,6 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     }
 
     ChatPreviewDelegate chatPreviewDelegate;
-    SizeNotifierFrameLayout fragmentView;
 
     private final int folderId;
     private final long communityId;
@@ -309,8 +313,14 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
         dialogsSearchAdapter = new DialogsSearchAdapter(context, fragment, type, initialDialogsType, itemAnimator, fragment.getAllowGlobalSearch(), null) {
             @Override
+            protected RecyclerView searchResultsList() {
+                return searchListView;
+            }
+
+            @Override
             public void notifyDataSetChanged() {
                 if (searchListView != null && searchListView.isComputingLayout()) {
+                    searchRows = null;
                     searchRefreshPending = true;
                     if (attached && !searchRefreshPosted) {
                         searchRefreshPosted = true;
@@ -335,9 +345,8 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
                 } else if (nextRows == null || !nextRows.isEmpty()) {
                     cancelSearchEmptyReveal();
                 }
-                if (canAnimateSearchRows()
-                        && !searchListView.isComputingLayout() && SharedConfig.animationsEnabled()
-                        && previousRows != null && nextRows != null) {
+                if (canAnimateSearchRows() && canDispatchSearchDiff(searchListView, this)
+                        && SharedConfig.animationsEnabled() && previousRows != null && nextRows != null) {
                     dispatchingSearchDiff = true;
                     try {
                         if (previousRows.isEmpty()) {
@@ -502,38 +511,18 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
             }
             dialogsSearchAdapter.setFilterDialogIds(dialogIds);
         }
-        fragmentView = (SizeNotifierFrameLayout) fragment.getFragmentView();
 
         searchListView = new RecyclerListView(context) {
             @Override
-            public boolean emptyViewIsVisible() {
-                return searchEmptyRevealReady && super.emptyViewIsVisible();
+            protected void onDetachedFromWindow() {
+                cancelSearchPage();
+                super.onDetachedFromWindow();
             }
 
             @Override
-            protected void dispatchDraw(Canvas canvas) {
-                if (dialogsSearchAdapter != null && itemAnimator != null && searchLayoutManager != null && dialogsSearchAdapter.showMoreAnimation) {
-                    canvas.save();
-                    invalidate();
-                    final int lastItemIndex = dialogsSearchAdapter.getItemCount() - 1;
-                    for (int i = 0; i < getChildCount(); ++i) {
-                        View child = getChildAt(i);
-                        if (getChildAdapterPosition(child) == lastItemIndex) {
-                            canvas.clipRect(0, 0, getWidth(), child.getBottom() + child.getTranslationY());
-                            break;
-                        }
-                    }
-                }
-                super.dispatchDraw(canvas);
-                if (dialogsSearchAdapter != null && itemAnimator != null && searchLayoutManager != null && dialogsSearchAdapter.showMoreAnimation) {
-                    canvas.restore();
-                }
-                if (dialogsSearchAdapter != null && dialogsSearchAdapter.showMoreHeader != null) {
-                    canvas.save();
-                    canvas.translate(dialogsSearchAdapter.showMoreHeader.getLeft(), dialogsSearchAdapter.showMoreHeader.getTop() + dialogsSearchAdapter.showMoreHeader.getTranslationY());
-                    dialogsSearchAdapter.showMoreHeader.draw(canvas);
-                    canvas.restore();
-                }
+            public boolean emptyViewIsVisible() {
+                return searchEmptyRevealReady && (noMediaFiltersSearchView == null || noMediaFiltersSearchView.getTag() == null)
+                        && super.emptyViewIsVisible();
             }
         };
         searchListView.setItemAnimator(itemAnimator);
@@ -543,7 +532,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
         searchListView.setVerticalScrollBarEnabled(true);
         searchListView.setInstantClick(true);
         searchListView.setVerticalScrollbarPosition(LocaleController.isRTL ? RecyclerListView.SCROLLBAR_POSITION_LEFT : RecyclerListView.SCROLLBAR_POSITION_RIGHT);
-        searchListView.setLayoutManager(searchLayoutManager = new LinearLayoutManager(context, LinearLayoutManager.VERTICAL, false));
+        searchListView.setLayoutManager(searchLayoutManager = new SearchLayoutManager(context));
         searchListView.setRoundedPressFeedback(true);
         searchListView.setAnimateEmptyView(true, RecyclerListView.EMPTY_VIEW_ANIMATION_TYPE_ALPHA);
         searchListView.setOnScrollListener(new RecyclerView.OnScrollListener() {
@@ -557,15 +546,11 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
             @Override
             public void onScrolled(RecyclerView recyclerView, int dx, int dy) {
-                int firstVisibleItem = searchLayoutManager.findFirstVisibleItemPosition();
-                int lastVisibleItem = searchLayoutManager.findLastVisibleItemPosition();
-                int visibleItemCount = Math.abs(searchLayoutManager.findLastVisibleItemPosition() - firstVisibleItem) + 1;
-                int totalItemCount = recyclerView.getAdapter().getItemCount();
-                if (visibleItemCount > 0 && !dialogsSearchAdapter.isMessagesSearchEndReached() && (
-                    lastVisibleItem == totalItemCount - 1 ||
-                    dialogsSearchAdapter.delegate != null && dialogsSearchAdapter.delegate.getSearchForumDialogId() != 0 && dialogsSearchAdapter.localMessagesLoadingRow >= 0 && firstVisibleItem <= dialogsSearchAdapter.localMessagesLoadingRow && lastVisibleItem >= dialogsSearchAdapter.localMessagesLoadingRow
-                )) {
-                    dialogsSearchAdapter.loadMoreSearchMessages();
+                if (shouldLoadSearchPage() && !isCurrentSearchPageRequest()) {
+                    cancelSearchPage();
+                    pendingSearchPage = dialogsSearchAdapter.getSearchGeneration();
+                    pendingSearchFilter = dialogsSearchAdapter.getFilterRevision();
+                    searchListView.postOnAnimation(requestSearchPage);
                 }
                 onPageScrolled(dx, dy);
             }
@@ -588,16 +573,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
         FlickerLoadingView loadingView = new FlickerLoadingView(context);
         loadingView.setViewType(1);
-        emptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH) {
-            @Override
-            public void setVisibility(int visibility) {
-                if (noMediaFiltersSearchView.getTag() != null) {
-                    super.setVisibility(View.GONE);
-                    return;
-                }
-                super.setVisibility(visibility);
-            }
-        };
+        emptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH);
         emptyView.title.setText(getString(R.string.NoResult));
         emptyView.subtitle.setVisibility(View.GONE);
         emptyView.setVisibility(View.GONE);
@@ -637,16 +613,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
         loadingView = new FlickerLoadingView(context);
         loadingView.setViewType(1);
-        channelsEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH) {
-            @Override
-            public void setVisibility(int visibility) {
-                if (noMediaFiltersSearchView.getTag() != null) {
-                    super.setVisibility(View.GONE);
-                    return;
-                }
-                super.setVisibility(visibility);
-            }
-        };
+        channelsEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH);
         channelsEmptyView.title.setText(getString(R.string.NoResult));
         channelsEmptyView.subtitle.setVisibility(View.GONE);
         channelsEmptyView.setVisibility(View.GONE);
@@ -718,16 +685,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
         loadingView = new FlickerLoadingView(context);
         loadingView.setViewType(1);
-        botsEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH) {
-            @Override
-            public void setVisibility(int visibility) {
-                if (noMediaFiltersSearchView.getTag() != null) {
-                    super.setVisibility(View.GONE);
-                    return;
-                }
-                super.setVisibility(visibility);
-            }
-        };
+        botsEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH);
         botsEmptyView.title.setText(getString(R.string.NoResult));
         botsEmptyView.subtitle.setVisibility(View.GONE);
         botsEmptyView.setVisibility(View.GONE);
@@ -792,16 +750,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
         loadingView = new FlickerLoadingView(context);
         loadingView.setViewType(1);
-        hashtagEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH) {
-            @Override
-            public void setVisibility(int visibility) {
-                if (noMediaFiltersSearchView.getTag() != null) {
-                    super.setVisibility(View.GONE);
-                    return;
-                }
-                super.setVisibility(visibility);
-            }
-        };
+        hashtagEmptyView = new StickerEmptyView(context, loadingView, StickerEmptyView.STICKER_TYPE_SEARCH);
         hashtagEmptyView.title.setText(getString(R.string.NoResult));
         hashtagEmptyView.subtitle.setVisibility(View.GONE);
         hashtagEmptyView.setVisibility(View.GONE);
@@ -875,6 +824,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
     public void onTextChanged(String text) {
         boolean reset = !attached || TextUtils.isEmpty(lastSearchString);
+        dialogsSearchDirty = true;
         lastSearchString = text;
         if (expandedPublicPosts && hashtagSearchAdapter.getHashtag(text) == null) {
             collapsePublicPosts();
@@ -962,6 +912,8 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
             hashtagSearchAdapter.search(query);
             hashtagEmptyView.setKeyboardHeight(keyboardSize, false);
         } else if (view == searchContainer) {
+            final boolean wasFiltered = noMediaFiltersSearchView.getTag() != null;
+            dialogsSearchDirty = false;
             if (dialogId == 0 && communityId == 0 && minDate == 0 && maxDate == 0 || forumDialogId != 0) {
                 dialogsSearchAdapter.searchDialogs(query, includeFolder ? 1 : 0, true);
                 dialogsSearchAdapter.setFiltersDelegate(filteredSearchViewDelegate, false);
@@ -1004,7 +956,9 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
                     noMediaFiltersSearchView.animate().alpha(1f).setDuration(150).start();
                 }
                 noMediaFiltersSearchView.search(dialogId, communityId, minDate, maxDate, null, includeFolder, query, reset);
-                emptyView.setVisibility(View.GONE);
+            }
+            if (wasFiltered != (noMediaFiltersSearchView.getTag() != null)) {
+                searchListView.checkIfEmpty();
             }
             emptyView.setKeyboardHeight(keyboardSize, false);
             noMediaFiltersSearchView.setKeyboardHeight(keyboardSize, false);
@@ -1031,7 +985,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     }
 
     public void removeSearchFilter(FiltersView.MediaFilterData filterData) {
-        currentSearchFilters.remove(filterData);
+        if (currentSearchFilters.remove(filterData)) dialogsSearchDirty = true;
     }
 
     public boolean addSearchFilter(FiltersView.MediaFilterData filter) {
@@ -1042,6 +996,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
                 }
             }
         }
+        dialogsSearchDirty = true;
         currentSearchFilters.add(filter);
         return true;
     }
@@ -1051,7 +1006,10 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     }
 
     public void clear() {
-        currentSearchFilters.clear();
+        if (!currentSearchFilters.isEmpty()) {
+            currentSearchFilters.clear();
+            dialogsSearchDirty = true;
+        }
         collapsePublicPosts();
     }
 
@@ -1371,8 +1329,9 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
     @Override
     protected void onItemSelected(View currentPage, View oldPage, int position, int oldPosition) {
+        syncDialogsSearch(currentPage);
         if (position == 0) {
-            if (noMediaFiltersSearchView.getVisibility() == View.VISIBLE) {
+            if (noMediaFiltersSearchView.getTag() != null) {
                 noMediaFiltersSearchView.setDelegate(filteredSearchViewDelegate, false);
                 dialogsSearchAdapter.setFiltersDelegate(null, false);
             } else {
@@ -1381,7 +1340,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
             }
         } else if (currentPage instanceof FilteredSearchView) {
             boolean update = false;
-            if (oldPosition == 0 && noMediaFiltersSearchView.getVisibility() != View.VISIBLE) {
+            if (oldPosition == 0 && noMediaFiltersSearchView.getTag() == null) {
                 update = true;
             }
             ((FilteredSearchView) currentPage).setDelegate(filteredSearchViewDelegate, update);
@@ -1390,7 +1349,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
             return;
         } else if (oldPage instanceof FilteredSearchView) {
             ((FilteredSearchView) oldPage).setDelegate(null, false);
-        } else {
+        } else if (oldPage == searchContainer) {
             dialogsSearchAdapter.setFiltersDelegate(null, false);
             noMediaFiltersSearchView.setDelegate(null, false);
         }
@@ -1458,8 +1417,15 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
         }
     }
 
+    private void syncDialogsSearch(View page) {
+        if (dialogsSearchDirty && page == searchContainer) {
+            search(page, 0, lastSearchString, true);
+        }
+    }
+
     public void reset() {
         setPosition(0);
+        syncDialogsSearch(getCurrentView());
         if (dialogsSearchAdapter.getItemCount() > 0) {
             searchLayoutManager.scrollToPositionWithOffset(0, 0);
         }
@@ -1757,6 +1723,67 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     public void runResultsEnterAnimation() {
     }
 
+    private static final class SearchLayoutManager extends LinearLayoutManager {
+        SearchLayoutManager(Context context) {
+            super(context, VERTICAL, false);
+        }
+
+        @Override
+        public boolean supportsPredictiveItemAnimations() {
+            return false;
+        }
+    }
+
+    private static boolean canDispatchSearchDiff(RecyclerView list, DialogsSearchAdapter adapter) {
+        return list.getAdapter() == adapter && list.getScrollState() == RecyclerView.SCROLL_STATE_IDLE
+                && !list.isComputingLayout() && !list.hasPendingAdapterUpdates();
+    }
+
+    private boolean shouldLoadSearchPage() {
+        if (searchListView.getAdapter() != dialogsSearchAdapter || dialogsSearchAdapter.isMessagesSearchEndReached()) return false;
+        final int first = searchLayoutManager.findFirstVisibleItemPosition();
+        final int last = searchLayoutManager.findLastVisibleItemPosition();
+        final int count = dialogsSearchAdapter.getItemCount();
+        if (first < 0 || last < first || last >= count) return false;
+        final int loading = dialogsSearchAdapter.localMessagesLoadingRow;
+        return last == count - 1 || (loading >= first && loading <= last && dialogsSearchAdapter.delegate != null
+                && dialogsSearchAdapter.delegate.getSearchForumDialogId() != 0);
+    }
+
+    private boolean isCurrentSearchPageRequest() {
+        return pendingSearchPage == dialogsSearchAdapter.getSearchGeneration()
+                && pendingSearchFilter == dialogsSearchAdapter.getFilterRevision();
+    }
+
+    private void cancelSearchPage() {
+        searchListView.removeCallbacks(requestSearchPage);
+        if (pendingPageLayout != null) {
+            pendingPageLayout.removeListener();
+            pendingPageLayout = null;
+        }
+        pendingSearchPage = -1;
+    }
+
+    private void loadVisibleSearchPage() {
+        if (!attached || !searchListView.isAttachedToWindow() || getCurrentView() != searchContainer
+                || !searchListView.isShown() || !isCurrentSearchPageRequest()
+                || noMediaFiltersSearchView != null && noMediaFiltersSearchView.getTag() != null) {
+            cancelSearchPage();
+            return;
+        }
+        if (searchListView.isComputingLayout() || searchListView.hasPendingAdapterUpdates()) {
+            if (pendingPageLayout == null) {
+                pendingPageLayout = OneShotPreDrawListener.add(searchListView, () -> {
+                    pendingPageLayout = null;
+                    loadVisibleSearchPage();
+                });
+            }
+            return;
+        }
+        pendingSearchPage = -1;
+        if (shouldLoadSearchPage()) dialogsSearchAdapter.loadMoreSearchMessages();
+    }
+
     private boolean canAnimateSearchRows() {
         if (!isAttachedToWindow() || !isShown() || getAlpha() < 1f) return false;
         return searchListView != null && searchListView.isAttachedToWindow();
@@ -1883,6 +1910,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         attached = false;
+        cancelSearchPage();
         cancelPostedSearchRefresh();
         cancelSearchResultsEntrance();
         cancelSearchEmptyReveal();
@@ -1930,10 +1958,10 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
         if (searchEmptyRevealRunnable != null && searchListView != null) {
             searchListView.removeCallbacks(searchEmptyRevealRunnable);
             searchEmptyRevealRunnable = null;
+        }
         if (searchEmptyRevealLayout != null) {
             searchEmptyRevealLayout.removeListener();
             searchEmptyRevealLayout = null;
-        }
         }
         searchEmptyRevealReady = true;
     }
@@ -1958,7 +1986,7 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
 
     @Override
     protected void invalidateBlur() {
-        fragmentView.invalidateBlur();
+        parent.invalidateGlass();
     }
 
     BlurredBackgroundDrawableViewFactory blurredBackgroundDrawableFactory;
@@ -2210,8 +2238,21 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
     }
 
     public void onShown() {
-        if (dialogsSearchAdapter != null) {
-            dialogsSearchAdapter.resetFilter();
+        if (dialogsSearchAdapter == null) return;
+        cancelSearchPage();
+        cancelPendingSearchResultsEntrance();
+        cancelSearchEmptyReveal();
+        searchResultsEntering = false;
+        if (!searchListView.isComputingLayout()) {
+            searchListView.stopScroll();
+            itemAnimator.endAnimations();
         }
+        syncDialogsSearch(getCurrentView());
+        dialogsSearchAdapter.resetFilter();
+        if (searchListView.hasPendingAdapterUpdates()) {
+            searchRows = null;
+            dialogsSearchAdapter.notifyDataSetChanged();
+        }
+        if (dialogsSearchAdapter.getItemCount() == 0) searchListView.checkIfEmpty();
     }
 }

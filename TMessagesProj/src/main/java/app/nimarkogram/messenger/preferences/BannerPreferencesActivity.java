@@ -25,6 +25,7 @@ import org.telegram.ui.Components.BulletinFactory;
 import org.telegram.ui.Components.IconBackgroundColors;
 import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
+import org.telegram.ui.SettingsActivity;
 
 import app.nimarkogram.messenger.banners.BannerConfig;
 import app.nimarkogram.messenger.banners.BannerController;
@@ -123,8 +124,7 @@ public class BannerPreferencesActivity extends BasePreferencesActivity {
         if (BannerConfig.enabled) {
             fillBannerItems(items);
         }
-        items.add(SettingsFooterItem.of(-3, BannerConfig.enabled
-                ? null : LocaleController.getString(R.string.NM_BAN_EnableHint)));
+        items.add(SettingsFooterItem.of(-3, null));
     }
 
     private void fillBannerItems(ArrayList<UItem> items) {
@@ -158,9 +158,9 @@ public class BannerPreferencesActivity extends BasePreferencesActivity {
             case "blocked":
                 moderationHint = LocaleController.getString(R.string.NM_BAN_BlockedWarning);
                 break;
-            default: // none, rejected, unknown
-                items.add(asSettingsLink(ID_SUBMIT, IconBackgroundColors.GREEN,
-                        R.drawable.msg_gallery, LocaleController.getString(R.string.NM_BAN_Attach),
+            default:
+                items.add(SettingsActivity.SettingCell.Factory.of(ID_SUBMIT, 0xFF339342, 0xFF237E30,
+                        R.drawable.settings_language, LocaleController.getString(R.string.NM_BAN_Attach),
                         LocaleController.getString(R.string.NM_BAN_SelectHint)).setEnabled(!sending && !picking));
                 break;
         }
@@ -172,7 +172,7 @@ public class BannerPreferencesActivity extends BasePreferencesActivity {
         if ("approved".equals(st)) {
 
             items.add(asSettingsLink(ID_PICK_LOCAL, IconBackgroundColors.BLUE_DEEP,
-                    R.drawable.msg_gallery, LocaleController.getString(R.string.NM_BAN_PickLocal),
+                    R.drawable.msg_photos_solar, LocaleController.getString(R.string.NM_BAN_PickLocal),
                     LocaleController.getString(R.string.NM_BAN_LocalDisabledHint)).setEnabled(false));
             items.add(UItem.asShadow(-7, null));
         } else {
@@ -191,8 +191,8 @@ public class BannerPreferencesActivity extends BasePreferencesActivity {
                 info = LocaleController.getString(R.string.NM_BAN_NotSet);
             }
             items.add(asSettingsLink(ID_PICK_LOCAL, IconBackgroundColors.BLUE_DEEP,
-                    R.drawable.msg_gallery, LocaleController.getString(R.string.NM_BAN_PickLocal), info)
-                    .setEnabled(!processingFile && !picking));
+                    R.drawable.msg_photos_solar, LocaleController.getString(R.string.NM_BAN_PickLocal), info)
+                    .setEnabled(!sending && !picking));
             if (f != null && f.exists()) {
                 items.add(asSettingsLink(ID_DELETE_LOCAL, IconBackgroundColors.RED,
                         R.drawable.msg_delete, LocaleController.getString(R.string.NM_BAN_DeleteLocal))
@@ -210,7 +210,6 @@ public class BannerPreferencesActivity extends BasePreferencesActivity {
         items.add(SettingsHelper.asSwitchCG(ID_LITE,
                 LocaleController.getString(R.string.NM_BAN_LiteMode))
                 .setChecked(BannerConfig.liteMode));
-        items.add(UItem.asShadow(-9, LocaleController.getString(R.string.NM_BAN_LiteModeHint)));
     }
 
     private static String statusText(String st) {

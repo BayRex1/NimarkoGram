@@ -551,9 +551,9 @@ public final class AppConfig {
     public static final int ICON_REPLACE_NONE = 0;
     public static final int ICON_REPLACE_SOLAR = 1;
 
-    public static final int ICON_REPLACE_MD3 = 2;           // Material Design 3 (mono SVG) — unused
-    public static final int ICON_REPLACE_LIQUID_GLASS = 3;  // Liquid Glass (mono SVG)
-    public static final int ICON_REPLACE_PLUMPY = 4;        // Plumpy (colourful PNG)
+    public static final int ICON_REPLACE_MD3 = 2;
+    public static final int ICON_REPLACE_LIQUID_GLASS = 3;
+    public static final int ICON_REPLACE_PLUMPY = 4;
     public static volatile int iconReplacement = getIntSafe("iconReplacement", ICON_REPLACE_NONE, ICON_REPLACE_SOLAR);
     public static void setIconReplacement(int v) { iconReplacement = v; getEditor().putInt("iconReplacement", v).apply(); }
 
@@ -651,7 +651,7 @@ public final class AppConfig {
     public static boolean showMainTabs = getPreferences().getBoolean("showMainTabs", true);
     public static void toggleShowMainTabs() { showMainTabs = !showMainTabs; getEditor().putBoolean("showMainTabs", showMainTabs).apply(); }
 
-    public static boolean showMainTabsTitle = getPreferences().getBoolean("showMainTabsTitle", true);
+    public static boolean showMainTabsTitle = getPreferences().getBoolean("showMainTabsTitle", false);
     public static void toggleShowMainTabsTitle() { showMainTabsTitle = !showMainTabsTitle; getEditor().putBoolean("showMainTabsTitle", showMainTabsTitle).apply(); }
 
     public static boolean openSettingsBySwipe = getPreferences().getBoolean("openSettingsBySwipe", false);
@@ -680,23 +680,48 @@ public final class AppConfig {
     public static String mainTabsCustomTitles = getPreferences().getString("mainTabsCustomTitles", null);
     public static void setMainTabsCustomTitles(String v) { mainTabsCustomTitles = v; getEditor().putString("mainTabsCustomTitles", v).apply(); }
 
+    private static volatile int messageAppearanceVersion;
+    public static int getMessageAppearanceVersion() {
+        return messageAppearanceVersion;
+    }
+
     public static boolean showSeconds = getPreferences().getBoolean("showSeconds", false);
-    public static void toggleShowSeconds() { showSeconds = !showSeconds; getEditor().putBoolean("showSeconds", showSeconds).apply(); }
+    public static void toggleShowSeconds() {
+        showSeconds = !showSeconds;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("showSeconds", showSeconds).apply();
+    }
 
     public static boolean disablePremiumStatuses = getPreferences().getBoolean("disablePremiumStatuses", false);
-    public static void toggleDisablePremiumStatuses() { disablePremiumStatuses = !disablePremiumStatuses; getEditor().putBoolean("disablePremiumStatuses", disablePremiumStatuses).apply(); }
+    public static void toggleDisablePremiumStatuses() {
+        disablePremiumStatuses = !disablePremiumStatuses;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("disablePremiumStatuses", disablePremiumStatuses).apply();
+    }
 
     public static boolean replyBackground = getPreferences().getBoolean("replyBackground",
             SharedConfig.getDevicePerformanceClass() >= SharedConfig.PERFORMANCE_CLASS_AVERAGE);
-    public static void toggleReplyBackground() { replyBackground = !replyBackground; getEditor().putBoolean("replyBackground", replyBackground).apply(); }
+    public static void toggleReplyBackground() {
+        replyBackground = !replyBackground;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("replyBackground", replyBackground).apply();
+    }
 
     public static boolean replyCustomColors = getPreferences().getBoolean("replyCustomColors",
             SharedConfig.getDevicePerformanceClass() >= SharedConfig.PERFORMANCE_CLASS_AVERAGE);
-    public static void toggleReplyCustomColors() { replyCustomColors = !replyCustomColors; getEditor().putBoolean("replyCustomColors", replyCustomColors).apply(); }
+    public static void toggleReplyCustomColors() {
+        replyCustomColors = !replyCustomColors;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("replyCustomColors", replyCustomColors).apply();
+    }
 
     public static boolean replyBackgroundEmoji = getPreferences().getBoolean("replyBackgroundEmoji",
             SharedConfig.getDevicePerformanceClass() >= SharedConfig.PERFORMANCE_CLASS_AVERAGE);
-    public static void toggleReplyBackgroundEmoji() { replyBackgroundEmoji = !replyBackgroundEmoji; getEditor().putBoolean("replyBackgroundEmoji", replyBackgroundEmoji).apply(); }
+    public static void toggleReplyBackgroundEmoji() {
+        replyBackgroundEmoji = !replyBackgroundEmoji;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("replyBackgroundEmoji", replyBackgroundEmoji).apply();
+    }
 
     public static boolean profileChannelPreview = getPreferences().getBoolean("profileChannelPreview", true);
     public static void toggleProfileChannelPreview() { profileChannelPreview = !profileChannelPreview; getEditor().putBoolean("profileChannelPreview", profileChannelPreview).apply(); }
@@ -731,7 +756,7 @@ public final class AppConfig {
     public static boolean disableSwipeToNext = getPreferences().getBoolean("disableSwipeToNext", false);
     public static void toggleDisableSwipeToNext() { disableSwipeToNext = !disableSwipeToNext; getEditor().putBoolean("disableSwipeToNext", disableSwipeToNext).apply(); }
 
-    public static boolean disableVibration = getPreferences().getBoolean("disableVibration", false);
+    public static volatile boolean disableVibration = getPreferences().getBoolean("disableVibration", false);
     public static void toggleDisableVibration() { disableVibration = !disableVibration; getEditor().putBoolean("disableVibration", disableVibration).apply(); }
 
     public static final int VIBRATE_DISABLE = 0;
@@ -771,11 +796,18 @@ public final class AppConfig {
         if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return;
         UserConfig userConfig = UserConfig.getInstance(account);
         long ownerUid = userConfig.getClientUserId();
-        if (ownerUid <= 0) return;
+        setCustomSavedMessagesDialogId(account, ownerUid, v);
+    }
+
+    public static boolean setCustomSavedMessagesDialogId(int account, long ownerUid, long v) {
+        if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT || ownerUid <= 0) return false;
+        UserConfig userConfig = UserConfig.getInstance(account);
+        if (userConfig.getClientUserId() != ownerUid) return false;
         userConfig.getPreferences().edit()
                 .putLong("nimarkoSavedMessagesOwnerUid", ownerUid)
                 .putLong("nimarkoSavedMessagesDialogId", v).apply();
         customSavedMessagesDialogId = v;
+        return true;
     }
     public static long getCustomSavedMessagesDialogId(int account) {
         if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return 0L;
@@ -1167,7 +1199,7 @@ public final class AppConfig {
     public static final int DTAP_SAVE = 3;
     public static final int DTAP_EDIT = 4;
     public static final int DTAP_TRANSLATE = 5;
-    public static final int DTAP_EDIT_OR_REACTION = 6; // own message → edit, other's → reaction
+    public static final int DTAP_EDIT_OR_REACTION = 6;
 
     public static final int DOUBLE_TAP_ACTION_NONE = DTAP_NONE;
     public static final int DOUBLE_TAP_ACTION_REACTION = DTAP_REACTION;
@@ -1267,19 +1299,36 @@ public final class AppConfig {
     public static void toggleDisableReactionAnim() { disableReactionAnim = !disableReactionAnim; getEditor().putBoolean("disableReactionAnim", disableReactionAnim).apply(); }
 
     public static boolean disableReactionsOverlay = getPreferences().getBoolean("disableReactionsOverlay", false);
-    public static void toggleDisableReactionsOverlay() { disableReactionsOverlay = !disableReactionsOverlay; getEditor().putBoolean("disableReactionsOverlay", disableReactionsOverlay).apply(); }
+    public static void toggleDisableReactionsOverlay() {
+        disableReactionsOverlay = !disableReactionsOverlay;
+        getEditor().putBoolean("disableReactionsOverlay", disableReactionsOverlay).apply();
+        AndroidUtilities.runOnUIThread(() -> NotificationCenter.getGlobalInstance()
+                .postNotificationName(NotificationCenter.selectionReactionsSettingChanged));
+    }
 
     public static boolean hideStickerTime = getPreferences().getBoolean("hideStickerTime", false);
-    public static void toggleHideStickerTime() { hideStickerTime = !hideStickerTime; getEditor().putBoolean("hideStickerTime", hideStickerTime).apply(); }
+    public static void toggleHideStickerTime() {
+        hideStickerTime = !hideStickerTime;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("hideStickerTime", hideStickerTime).apply();
+    }
 
     public static boolean msgForwardDate = getPreferences().getBoolean("msgForwardDate", true);
-    public static void toggleMsgForwardDate() { msgForwardDate = !msgForwardDate; getEditor().putBoolean("msgForwardDate", msgForwardDate).apply(); }
+    public static void toggleMsgForwardDate() {
+        msgForwardDate = !msgForwardDate;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("msgForwardDate", msgForwardDate).apply();
+    }
 
     public static boolean weekdayNearDate = getPreferences().getBoolean("weekdayNearDate", false);
     public static void toggleWeekdayNearDate() { weekdayNearDate = !weekdayNearDate; getEditor().putBoolean("weekdayNearDate", weekdayNearDate).apply(); }
 
     public static boolean showPencilIcon = getPreferences().getBoolean("showPencilIcon", true);
-    public static void toggleShowPencilIcon() { showPencilIcon = !showPencilIcon; getEditor().putBoolean("showPencilIcon", showPencilIcon).apply(); }
+    public static void toggleShowPencilIcon() {
+        showPencilIcon = !showPencilIcon;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("showPencilIcon", showPencilIcon).apply();
+    }
 
     public static boolean preReformRussian = getPreferences().getBoolean("preReformRussian", false);
     public static void togglePreReformRussian() { preReformRussian = !preReformRussian; getEditor().putBoolean("preReformRussian", preReformRussian).apply(); }
@@ -1443,16 +1492,30 @@ public final class AppConfig {
     }
 
     public static boolean largerVoiceMessagesLayout = getPreferences().getBoolean("largerVoiceMessagesLayout", true);
-    public static void toggleLargerVoiceMessagesLayout() { largerVoiceMessagesLayout = !largerVoiceMessagesLayout; getEditor().putBoolean("largerVoiceMessagesLayout", largerVoiceMessagesLayout).apply(); }
+    public static void toggleLargerVoiceMessagesLayout() {
+        largerVoiceMessagesLayout = !largerVoiceMessagesLayout;
+        messageAppearanceVersion++;
+        getEditor().putBoolean("largerVoiceMessagesLayout", largerVoiceMessagesLayout).apply();
+    }
 
     public static int slider_mediaAmplifier = getPreferences().getInt("slider_mediaAmplifier", 100);
-    public static void setSlider_mediaAmplifier(int v) { slider_mediaAmplifier = v; getEditor().putInt("slider_mediaAmplifier", v).apply(); }
+    public static void setSlider_mediaAmplifier(int v) {
+        if (slider_mediaAmplifier == v) return;
+        slider_mediaAmplifier = v;
+        messageAppearanceVersion++;
+        getEditor().putInt("slider_mediaAmplifier", v).apply();
+    }
 
     public static int slider_stickerAmplifier = getPreferences().getInt("slider_stickerAmplifier", 100);
     public static void setSlider_stickerAmplifier(int v) { slider_stickerAmplifier = v; getEditor().putInt("slider_stickerAmplifier", v).apply(); }
 
     public static int slider_gifsAmplifier = getPreferences().getInt("slider_gifsAmplifier", 100);
-    public static void setSlider_gifsAmplifier(int v) { slider_gifsAmplifier = v; getEditor().putInt("slider_gifsAmplifier", v).apply(); }
+    public static void setSlider_gifsAmplifier(int v) {
+        if (slider_gifsAmplifier == v) return;
+        slider_gifsAmplifier = v;
+        messageAppearanceVersion++;
+        getEditor().putInt("slider_gifsAmplifier", v).apply();
+    }
 
     public static boolean showSaveForNotifications = getPreferences().getBoolean("showSaveForNotifications", true);
     public static void toggleShowSaveForNotifications() { showSaveForNotifications = !showSaveForNotifications; getEditor().putBoolean("showSaveForNotifications", showSaveForNotifications).apply(); }
@@ -1655,7 +1718,7 @@ public final class AppConfig {
     public static final int ROUND_SD = 1;
     public static final int ROUND_HD = 2;
     public static final int ROUND_FHD = 3;
-    public static final int ROUND_STD = 4; // 384 px, Telegram's recommended baseline.
+    public static final int ROUND_STD = 4;
 
     public static int videoMessagesResolution = getIntSafe("videoMessagesResolution", ROUND_HD);
     public static void setVideoMessagesResolution(int v) { videoMessagesResolution = v; getEditor().putInt("videoMessagesResolution", v).apply(); }
@@ -1665,7 +1728,7 @@ public final class AppConfig {
             case ROUND_AUTO: return 384;
             case ROUND_SD: return 240;
             case ROUND_STD: return 384;
-            case ROUND_FHD: return 720; // Preserve legacy explicit selections.
+            case ROUND_FHD: return 720;
             case ROUND_HD:
             default: return 512;
         }
@@ -2030,7 +2093,9 @@ public final class AppConfig {
     public static void setAvatarCorners(float v) {
         if (v < AVATAR_CORNERS_MIN) v = AVATAR_CORNERS_MIN;
         if (v > AVATAR_CORNERS_MAX) v = AVATAR_CORNERS_MAX;
+        if (avatarCorners == v) return;
         avatarCorners = v;
+        messageAppearanceVersion++;
         getEditor().putFloat("avatarCorners", v).apply();
     }
 
@@ -2042,7 +2107,9 @@ public final class AppConfig {
     public static void setStickerSize(float v) {
         if (v < STICKER_SIZE_MIN) v = STICKER_SIZE_MIN;
         if (v > STICKER_SIZE_MAX) v = STICKER_SIZE_MAX;
+        if (stickerSize == v) return;
         stickerSize = v;
+        messageAppearanceVersion++;
         getEditor().putFloat("stickerSize", v).apply();
     }
 
@@ -2057,11 +2124,11 @@ public final class AppConfig {
     }
 
     public static int getAvatarCorners(float size, boolean toPx) {
-        if (avatarCorners == 0) {
-            return 0;
-        }
-        return (int) (avatarCorners * (size / 56.0f)
-                * (toPx ? 1 : AndroidUtilities.density));
+        return getAvatarCorners(size, toPx, avatarCorners);
+    }
+
+    public static int getAvatarCorners(float size, boolean toPx, float corners) {
+        return (int) (corners * (size / 56.0f) * (toPx ? 1 : AndroidUtilities.density));
     }
 
     public static int getAvatarCornersForChat(float size, boolean forum) {
@@ -2105,6 +2172,12 @@ public final class AppConfig {
     public static void toggleHideActionBarStatus() {
         hideActionBarStatus = !hideActionBarStatus;
         getEditor().putBoolean("hideActionBarStatus", hideActionBarStatus).apply();
+    }
+
+    public static volatile boolean dictationInsteadOfVoice = getPreferences().getBoolean("dictationInsteadOfVoice", true);
+    public static void toggleDictationInsteadOfVoice() {
+        dictationInsteadOfVoice = !dictationInsteadOfVoice;
+        getEditor().putBoolean("dictationInsteadOfVoice", dictationInsteadOfVoice).apply();
     }
 
     public static boolean disableSendHints = getPreferences().getBoolean("disableSendHints", true);
@@ -2151,17 +2224,66 @@ public final class AppConfig {
         getEditor().putBoolean("notificationReactions", notificationReactions).apply();
     }
 
+    public static final class NotificationReactions {
+        private static final String REACTION = "notificationReaction_";
+        private static final String EMOJI = "notificationReactionEmoji_";
+
+        private NotificationReactions() {}
+
+        public static void migrateLegacy(int account, long ownerUid, SharedPreferences local) {
+            SharedPreferences legacy = ApplicationLoader.applicationContext.getSharedPreferences(PREFS_NAME, 0);
+            String reactionKey = REACTION + account;
+            String emojiKey = EMOJI + account;
+            if (!legacy.contains(reactionKey) && !legacy.contains(emojiKey)) return;
+            if (ownerUid > 0 && !local.contains(REACTION + ownerUid)) {
+                Map<String, ?> old = legacy.getAll();
+                Object reaction = old.get(reactionKey);
+                Object emoji = old.get(emojiKey);
+                if (reaction instanceof String) {
+                    local.edit().putString(REACTION + ownerUid, (String) reaction)
+                            .putString(EMOJI + ownerUid, emoji instanceof String ? (String) emoji : null).apply();
+                }
+            }
+            legacy.edit().remove(reactionKey).remove(emojiKey).apply();
+        }
+
+        private static String read(int account, String key) {
+            if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return null;
+            UserConfig user = UserConfig.getInstance(account);
+            long uid = user.getClientUserId();
+            if (uid <= 0) return null;
+            String value = user.getPreferences().getString(key + uid, null);
+            return user.getClientUserId() == uid ? value : null;
+        }
+
+        private static void write(int account, String key, String value) {
+            if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT) return;
+            UserConfig user = UserConfig.getInstance(account);
+            long uid = user.getClientUserId();
+            if (uid > 0) user.getPreferences().edit().putString(key + uid, value).apply();
+        }
+
+        public static boolean set(int account, long uid, String reaction, String emoji) {
+            if (account < 0 || account >= UserConfig.MAX_ACCOUNT_COUNT || uid <= 0) return false;
+            UserConfig user = UserConfig.getInstance(account);
+            if (user.getClientUserId() != uid) return false;
+            user.getPreferences().edit().putString(REACTION + uid, reaction)
+                    .putString(EMOJI + uid, emoji).apply();
+            return true;
+        }
+    }
+
     public static String getNotificationReaction(int account) {
-        return getPreferences().getString("notificationReaction_" + account, null);
+        return NotificationReactions.read(account, NotificationReactions.REACTION);
     }
     public static void setNotificationReaction(int account, String reaction) {
-        getEditor().putString("notificationReaction_" + account, reaction).apply();
+        NotificationReactions.write(account, NotificationReactions.REACTION, reaction);
     }
 
     public static String getNotificationReactionEmoji(int account) {
-        return getPreferences().getString("notificationReactionEmoji_" + account, null);
+        return NotificationReactions.read(account, NotificationReactions.EMOJI);
     }
     public static void setNotificationReactionEmoji(int account, String emoji) {
-        getEditor().putString("notificationReactionEmoji_" + account, emoji).apply();
+        NotificationReactions.write(account, NotificationReactions.EMOJI, emoji);
     }
 }

@@ -115,6 +115,7 @@ public class ReactionsLayoutInBubble {
     HashMap<String, ReactionButton> lastDrawingReactionButtonsTmp = new HashMap<>();
     View parentView;
     MessageObject messageObject;
+    private TLRPC.TL_messageReactions boundReactions;
     Theme.ResourcesProvider resourcesProvider;
     private Integer scrimViewReaction;
     private float scrimProgress;
@@ -165,6 +166,10 @@ public class ReactionsLayoutInBubble {
         return false;
     }
 
+    public boolean isBoundTo(MessageObject owner) {
+        return messageObject == owner && (owner == null || owner.messageOwner != null && boundReactions == owner.messageOwner.reactions);
+    }
+
     public void setMessage(MessageObject messageObject, boolean isSmall, boolean isTag, Theme.ResourcesProvider resourcesProvider) {
         final boolean sameMessage = this.messageObject != null && messageObject != null
                 && this.messageObject.currentAccount == messageObject.currentAccount
@@ -180,6 +185,7 @@ public class ReactionsLayoutInBubble {
         this.isSmall = isSmall;
         this.tags = isTag;
         this.messageObject = messageObject;
+        boundReactions = messageObject == null ? null : messageObject.messageOwner.reactions;
         ArrayList<ReactionButton> oldButtons = new ArrayList<>(reactionButtons);
         hasUnreadReactions = false;
         hasPaidReaction = false;
@@ -500,6 +506,57 @@ public class ReactionsLayoutInBubble {
         return animateMove ? y * animationProgress + fromY * (1f - animationProgress) : y;
     }
 
+    private boolean hasUnreadReaction(TLRPC.Reaction reaction) {
+        for (int i = 0; i < boundReactions.recent_reactions.size(); i++) {
+            TLRPC.MessagePeerReaction recent = boundReactions.recent_reactions.get(i);
+            if (recent != null && recent.unread && (reaction.equals(recent.reaction)
+                    || reaction instanceof TLRPC.TL_reactionPaid && recent.reaction instanceof TLRPC.TL_reactionPaid)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean isReactionVisible(float clipTop, int clipBottom, float progress) {
+        if (isEmpty || boundReactions == null || height <= 0 || !parentView.isLaidOut() || parentView.isLayoutRequested()
+                || !parentView.isShown() || parentView.getWindowVisibility() != View.VISIBLE || parentView.getAlpha() <= 0f
+                || parentView.getWidth() <= 0 || parentView.getHeight() <= 0
+                || parentView.getScaleX() == 0f || parentView.getScaleY() == 0f) {
+            return false;
+        }
+        final float cellTop = parentView.getY();
+        float top = Math.max(clipTop, cellTop);
+        float bottom = Math.min(clipBottom, cellTop + parentView.getHeight());
+        if (parentView.getClipBounds(AndroidUtilities.rectTmp2)) {
+            if (AndroidUtilities.rectTmp2.isEmpty()) return false;
+            top = Math.max(top, cellTop + AndroidUtilities.rectTmp2.top);
+            bottom = Math.min(bottom, cellTop + AndroidUtilities.rectTmp2.bottom);
+        }
+        if (bottom <= top) {
+            return false;
+        }
+        hasUnreadReactions = MessageObject.hasUnreadReactions(boundReactions);
+        final float layoutTop = cellTop + parentView.getPaddingTop() + getCurrentY(progress);
+        for (int i = 0; i < reactionButtons.size(); i++) {
+            ReactionButton button = reactionButtons.get(i);
+            if (button.realCount <= 0 || button.height <= 0 || button.width <= 0
+                    || button.animationType == ANIMATION_TYPE_IN && progress <= 0f) {
+                continue;
+            }
+            float y = button.y;
+            if (button.animationType == ANIMATION_TYPE_MOVE && progress != 1f) {
+                y = button.y * progress + button.animateFromY * (1f - progress);
+            }
+            final float center = layoutTop + y + button.height * .5f;
+            final float half = button.height * (button.animationType == ANIMATION_TYPE_IN ? .25f * (1f + progress) : .5f);
+            final float visible = Math.min(bottom, center + half) - Math.max(top, center - half);
+            if (visible >= Math.min(dp(10), half) && (!hasUnreadReactions || hasUnreadReaction(button.reaction))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public boolean isVisible(float top, float bottom, float animationProgress) {
         if (isEmpty && outButtons.isEmpty()) return false;
         final float currentY = getCurrentY(animationProgress);
@@ -563,6 +620,9 @@ public class ReactionsLayoutInBubble {
                 y = reactionButton.y * animationProgress + reactionButton.animateFromY * (1f - animationProgress);
             }
             float alpha = reactionButton.animationType == ANIMATION_TYPE_IN ? animationProgress : 1f;
+            if (reactionButton.previewStartAlpha >= 0f) {
+                alpha = AndroidUtilities.lerp(reactionButton.previewStartAlpha, 1f, animationProgress);
+            }
             float scale = 0.5f + 0.5f * alpha;
             if (alpha != 1f) {
                 canvas.scale(scale, scale, totalX + x + reactionButton.width / 2f, totalY + y + reactionButton.height / 2f);
@@ -570,14 +630,35 @@ public class ReactionsLayoutInBubble {
             reactionButton.draw(canvas, totalX + x, totalY + y, reactionButton.animationType == ANIMATION_TYPE_MOVE ? animationProgress : 1f, alpha, drawOnlyReaction != null, scrimDirection, scrimProgress);
             if (drawOnlyReaction == null) reactionButton.recordEffectBounds(totalX + x, totalY + y, scale, alpha);
             canvas.restore();
+            if (drawOnlyReaction == null && messageObject != null && messageObject.isSettingsPreview()) {
+                previewDrawnX = totalX;
+                previewDrawnY = totalY;
+                reactionButton.previewAlpha = alpha;
+                reactionButton.previewX = x;
+                reactionButton.previewY = y;
+                reactionButton.previewWidth = reactionButton.animationType == ANIMATION_TYPE_MOVE
+                        ? AndroidUtilities.lerp((float) reactionButton.animateFromWidth, reactionButton.width, animationProgress)
+                        : reactionButton.width;
+                reactionButton.recordPreviewHit(canvas, totalX + x, totalY + y, scale);
+            }
         }
 
         for (int i = 0; i < outButtons.size(); i++) {
             ReactionButton reactionButton = outButtons.get(i);
-            float s = 0.5f + 0.5f * (1f - animationProgress);
+            float alpha = 1f - animationProgress;
+            if (reactionButton.previewStartAlpha >= 0f) alpha *= reactionButton.previewStartAlpha;
+            if (drawOnlyReaction == null && messageObject != null && messageObject.isSettingsPreview()) {
+                previewDrawnX = totalX;
+                previewDrawnY = totalY;
+                reactionButton.previewAlpha = alpha;
+                reactionButton.previewX = reactionButton.x;
+                reactionButton.previewY = reactionButton.y;
+                reactionButton.previewWidth = reactionButton.width;
+            }
+            float s = 0.5f + 0.5f * alpha;
             canvas.save();
             canvas.scale(s, s, totalX + reactionButton.x + reactionButton.width / 2f, totalY + reactionButton.y + reactionButton.height / 2f);
-            outButtons.get(i).draw(canvas, totalX + reactionButton.x, totalY + reactionButton.y, 1f, (1f - animationProgress), false, scrimDirection, scrimProgress);
+            outButtons.get(i).draw(canvas, totalX + reactionButton.x, totalY + reactionButton.y, 1f, alpha, false, scrimDirection, scrimProgress);
             canvas.restore();
         }
     }
@@ -679,6 +760,82 @@ public class ReactionsLayoutInBubble {
         lastDrawnY = y;
         lastDrawnWidth = width;
         lastDrawTotalHeight = totalHeight;
+    }
+
+    private float previewDrawnX, previewDrawnY;
+
+    public void releasePreviewReceivers(boolean all) {
+        if (animatedReactions.isEmpty() || messageObject == null || !messageObject.isSettingsPreview()) return;
+        var iterator = animatedReactions.entrySet().iterator();
+        while (iterator.hasNext()) {
+            var entry = iterator.next();
+            if (!all) {
+                boolean active = false;
+                for (ReactionButton button : reactionButtons) {
+                    if (entry.getKey().isSame(button.reaction)) {
+                        active = true;
+                        break;
+                    }
+                }
+                if (active) continue;
+            }
+            entry.getValue().onDetachedFromWindow();
+            iterator.remove();
+        }
+    }
+
+    public void capturePreviewButtons(HashMap<String, ReactionButton> snapshot) {
+        if (messageObject == null || !messageObject.isSettingsPreview()) return;
+        for (ReactionButton button : outButtons) {
+            if (button.wasDrawn && button.previewAlpha > 0) snapshot.put(button.key, button);
+        }
+        for (ReactionButton button : reactionButtons) {
+            if (button.wasDrawn && button.previewAlpha > 0) snapshot.put(button.key, button);
+        }
+    }
+
+    public void resumePreviewButtons(HashMap<String, ReactionButton> snapshot) {
+        if (messageObject == null || !messageObject.isSettingsPreview()) return;
+        if (!snapshot.isEmpty()) {
+            fromX = lastDrawnX = previewDrawnX;
+            fromY = lastDrawnY = previewDrawnY;
+            animateMove = true;
+        }
+        for (ReactionButton button : reactionButtons) {
+            ReactionButton previous = snapshot.remove(button.key);
+            button.previewStartAlpha = previous != null ? previous.previewAlpha : 0f;
+            if (previous != null) {
+                button.animateFromX = Math.round(previous.previewX);
+                button.animateFromY = Math.round(previous.previewY);
+                button.animateFromWidth = Math.round(previous.previewWidth);
+                if (button.animationType != ANIMATION_TYPE_MOVE && (button.animateFromX != button.x
+                        || button.animateFromY != button.y || button.animateFromWidth != button.width)) {
+                    button.fromBackgroundColor = previous.lastDrawnBackgroundColor;
+                    button.fromTextColor = previous.lastDrawnTextColor;
+                    button.fromTagDotColor = previous.lastDrawnTagDotColor;
+                    button.animationType = ANIMATION_TYPE_MOVE;
+                }
+            }
+        }
+        for (ReactionButton button : outButtons) {
+            ReactionButton previous = snapshot.remove(button.key);
+            button.previewStartAlpha = previous != null ? previous.previewAlpha : 0f;
+            if (previous != null) {
+                button.x = Math.round(previous.previewX);
+                button.y = Math.round(previous.previewY);
+                button.width = Math.round(previous.previewWidth);
+            }
+        }
+        for (ReactionButton button : snapshot.values()) {
+            if (button.previewAlpha <= 0f) continue;
+            button.previewStartAlpha = button.previewAlpha;
+            button.x = Math.round(button.previewX);
+            button.y = Math.round(button.previewY);
+            button.width = Math.round(button.previewWidth);
+            button.drawImage = button.lastImageDrawn;
+            button.attach();
+            outButtons.add(button);
+        }
     }
 
     public boolean animateChange() {
@@ -789,6 +946,7 @@ public class ReactionsLayoutInBubble {
         animateHeight = false;
         for (int i = 0; i < reactionButtons.size(); i++) {
             reactionButtons.get(i).animationType = 0;
+            reactionButtons.get(i).previewStartAlpha = -1f;
         }
     }
 
@@ -943,6 +1101,10 @@ public class ReactionsLayoutInBubble {
         public TLRPC.Reaction reaction;
         VisibleReaction visibleReaction;
         android.graphics.Rect drawingImageRect = new Rect();
+        private float previewStartAlpha = -1f;
+        private float previewAlpha;
+        private float previewX, previewY, previewWidth;
+        private RectF previewHitBounds;
         final RectF effectBounds = new RectF();
         private float paintedBounceScale = 1f;
         private int paintedWidth;
@@ -1417,6 +1579,23 @@ public class ReactionsLayoutInBubble {
             if (entryScale != 1f) scaleEffectBounds(x + width / 2f, cy, entryScale);
         }
 
+        private void recordPreviewHit(Canvas canvas, float x, float y, float scale) {
+            if (previewHitBounds == null) previewHitBounds = new RectF();
+            Rect clip = AndroidUtilities.rectTmp2;
+            if (effectBounds.isEmpty() || !canvas.getClipBounds(clip)
+                    || !clip.contains((int) effectBounds.centerX(), (int) effectBounds.centerY())) {
+                effectBounds.setEmpty();
+                previewHitBounds.setEmpty();
+                return;
+            }
+            float cx = x + paintedWidth * .5f;
+            float cy = y + height * .5f;
+            float dx = paintedWidth * .5f * paintedBounceScale * scale;
+            float dy = height * .5f * paintedBounceScale * scale;
+            previewHitBounds.set(cx - dx, cy - dy, cx + dx, cy + dy);
+            if (!previewHitBounds.intersect(clip.left, clip.top, clip.right, clip.bottom)) previewHitBounds.setEmpty();
+        }
+
         private void scaleEffectBounds(float cx, float cy, float scale) {
             effectBounds.set(cx + (effectBounds.left - cx) * scale, cy + (effectBounds.top - cy) * scale,
                     cx + (effectBounds.right - cx) * scale, cy + (effectBounds.bottom - cy) * scale);
@@ -1721,8 +1900,11 @@ public class ReactionsLayoutInBubble {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             cancelPress();
             for (int i = 0, n = reactionButtons.size(); i < n; i++) {
-                if (x > reactionButtons.get(i).x && x < reactionButtons.get(i).x + reactionButtons.get(i).width &&
-                    y > reactionButtons.get(i).y && y < reactionButtons.get(i).y + reactionButtons.get(i).height) {
+                ReactionButton button = reactionButtons.get(i);
+                boolean hit = messageObject.isSettingsPreview()
+                        ? button.previewHitBounds != null && button.previewHitBounds.contains(eventX, eventY)
+                        : x > button.x && x < button.x + button.width && y > button.y && y < button.y + button.height;
+                if (hit) {
                     lastX = event.getX();
                     lastY = eventY;
                     lastSelectedButton = reactionButtons.get(i);

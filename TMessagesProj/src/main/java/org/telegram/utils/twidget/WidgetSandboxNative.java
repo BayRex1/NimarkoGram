@@ -21,7 +21,6 @@ final class WidgetSandboxNative {
             byte[] key, byte[] sandbox, byte[] validator, byte[] renderer);
 
     static native void prepare(byte[] directory);
-    static native int reserveThreads(int count);
 
     static native void destroy(long session);
 
@@ -47,10 +46,6 @@ final class WidgetSandboxNative {
             int button);
 
     static native void hover(long session, int action, float x, float y, int modifiers);
-
-    static native void conformance(boolean enabled);
-
-    static native void limits(byte[] json);
 
     static native void attackScan(boolean enabled);
 

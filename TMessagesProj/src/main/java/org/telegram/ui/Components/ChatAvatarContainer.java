@@ -28,6 +28,7 @@ import android.graphics.Canvas;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
@@ -38,6 +39,7 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
+import android.view.ViewTreeObserver;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -45,6 +47,7 @@ import android.widget.ImageView;
 import androidx.annotation.NonNull;
 import androidx.core.content.ContextCompat;
 
+import app.nimarkogram.messenger.utils.ProfileAppearanceMotion;
 import app.nimarkogram.messenger.utils.UiAnimationClock;
 
 import org.telegram.messenger.AndroidUtilities;
@@ -65,6 +68,7 @@ import org.telegram.messenger.UserObject;
 import org.telegram.tgnet.ConnectionsManager;
 import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.ActionBar;
+import org.telegram.ui.ActionBar.ActionBarLayout;
 import org.telegram.ui.ActionBar.ActionBarPopupWindow;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.MenuOverlayHost;
@@ -108,7 +112,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 ? ((ActionBar) getParent()).getScheduledHeaderContentWidth(this) : -1;
     }
 
-    private boolean resolveCenterChatTitle() {
+    protected boolean resolveCenterChatTitle() {
         if (hasHostedFeedHeader()) return false;
         if (!app.nimarkogram.messenger.AppConfig.centerChatTitle) {
             return false;
@@ -183,6 +187,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         if (centerChatTitle == value) {
             return;
         }
+        if (!value && glassMode && shouldUseCompactTitleIsland() && !isFeedHeader() && getParent() instanceof ActionBar) {
+            setTranslationX(0f);
+        }
         centerChatTitle = value;
         final int gravity = headerTextGravity();
         if (titleTextView != null) {
@@ -242,12 +249,16 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
     private int nmLastCenteredAvatarGlobalCx = Integer.MIN_VALUE;
 
+    protected View centeredAvatarAnchor() {
+        return parentFragment != null ? parentFragment.getHeaderItem() : null;
+    }
+
     private int resolveCenteredAvatarCx() {
         if (!(getParent() instanceof ActionBar)) {
             return (getWidth() - leftPadding) - dp(24);
         }
         ActionBar parentActionBar = (ActionBar) getParent();
-        View headerItem = parentFragment != null ? parentFragment.getHeaderItem() : null;
+        View headerItem = centeredAvatarAnchor();
         if (headerItem != null && headerItem.getVisibility() == VISIBLE
                 && headerItem.getWidth() > 0 && headerItem.getParent() instanceof View) {
             View menuView = (View) headerItem.getParent();
@@ -277,6 +288,8 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         if (timeItem != null) {
             timeItem.setTranslationX(translation);
         }
+        if (starBgItem != null) starBgItem.setTranslationX(translation);
+        if (starFgItem != null) starFgItem.setTranslationX(translation);
     }
     private Object menuAvatarOwner;
     private View menuAvatarItem;
@@ -395,7 +408,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private boolean occupyStatusBar = true;
     private int leftPadding = dp(8);
     private int rightAvatarPadding = 0;
-    private int nmCenteredAvatarCx;   // NimarkoGram: centered-title avatar center-x (aligned to the headerItem at layout time)
+    private int nmCenteredAvatarCx;
     StatusDrawable currentTypingDrawable;
 
     private int lastWidth = -1;
@@ -630,12 +643,20 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         }
     }
 
+    private boolean isBroadcastChatHeader() {
+        return parentFragment != null && parentFragment.getChatMode() == ChatActivity.MODE_DEFAULT
+                && !parentFragment.isThreadChat() && parentFragment.getCurrentChat() != null
+                && parentFragment.getCurrentChat().broadcast && !parentFragment.getCurrentChat().megagroup;
+    }
+
     private class SubtitleTextView extends SimpleTextConnectedView {
         private Bitmap outgoing;
         private final Paint fadePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final Paint incomingPaint = new Paint();
         private ValueAnimator crossfade;
         private float progress = 1f;
+        private final Rect visibleBounds = new Rect();
+        private ViewTreeObserver.OnPreDrawListener openingSubtitleDraw;
         private boolean capturingSubtitle;
         private boolean hasPresentedSubtitle;
         private boolean pendingReveal;
@@ -675,18 +696,50 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                     && presentedThreadId == getSubtitleThreadId();
         }
 
+        private boolean isOpeningBroadcast() {
+            return isBroadcastChatHeader() && !parentFragment.openAnimationEnded
+                    && !parentFragment.isInsideContainer && !parentFragment.isInPreviewMode()
+                    && parentFragment.getParentLayout() instanceof ActionBarLayout;
+        }
+
+        private void awaitVisibleSubtitleDraw() {
+            if (openingSubtitleDraw != null) return;
+            openingSubtitleDraw = () -> {
+                if (!isOpeningBroadcast() || isPresentationVisible()) {
+                    stopWaitingForSubtitleDraw();
+                    invalidate();
+                }
+                return true;
+            };
+            getViewTreeObserver().addOnPreDrawListener(openingSubtitleDraw);
+        }
+
+        private void stopWaitingForSubtitleDraw() {
+            if (openingSubtitleDraw != null) {
+                getViewTreeObserver().removeOnPreDrawListener(openingSubtitleDraw);
+                openingSubtitleDraw = null;
+            }
+        }
+
         boolean isPresentationVisible() {
             if (UiAnimationClock.isPaused() || !isLaidOut() || !isAttachedToWindow()
                     || !hasWindowFocus() || !isShown() || getWindowVisibility() != VISIBLE) return false;
+            if (isOpeningBroadcast() && (!getGlobalVisibleRect(visibleBounds)
+                    || !((ActionBarLayout) parentFragment.getParentLayout()).hasVisibleForegroundSurface(parentFragment))) return false;
+            float alpha = 1f;
             for (View view = this; view != null;
                     view = view.getParent() instanceof View ? (View) view.getParent() : null) {
-                if (view.getVisibility() != VISIBLE || view.getAlpha() <= 0f) return false;
+                if (view.getVisibility() != VISIBLE) return false;
+                alpha *= view.getAlpha();
             }
-            return true;
+            return Math.round(alpha * 255f) > 0;
         }
 
         boolean canRetainSubtitle() {
-            return SharedConfig.animationsEnabled() && hasPresentedIdentity()
+            TLRPC.Chat chat = parentFragment == null ? null : parentFragment.getCurrentChat();
+            if (ChatObject.isChannelAndNotMegaGroup(chat) && !ChatObject.canShowChannelSubscriberCount(chat)) return false;
+            return ProfileAppearanceMotion.isEnabled()
+                    && hasPresentedIdentity()
                     && isAttachedToWindow() && isLaidOut()
                     && titleAnimation == null && !subtitleHiddenByPreference
                     && !app.nimarkogram.messenger.AppConfig.hideActionBarStatus
@@ -820,7 +873,13 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 @Override
                 public void onAnimationEnd(Animator animation) {
                     if (crossfade != animation || generation != subtitleTransitionGeneration) return;
-                    finishCrossfade();
+                    if (isOpeningBroadcast()) {
+                        crossfade = null;
+                        progress = 1f;
+                        invalidate();
+                    } else {
+                        finishCrossfade();
+                    }
                 }
 
             });
@@ -856,6 +915,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
         @Override
         protected void onDetachedFromWindow() {
+            stopWaitingForSubtitleDraw();
             finishCrossfade();
             resetPresentation();
             super.onDetachedFromWindow();
@@ -868,7 +928,11 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 finishCrossfade();
                 resetPresentation();
             }
-            if (!capturingSubtitle && canvas.isHardwareAccelerated() && isPresentationVisible()) {
+            boolean hardwareDraw = !capturingSubtitle && canvas.isHardwareAccelerated();
+            boolean visibleDraw = hardwareDraw && isPresentationVisible();
+            if (hardwareDraw && !visibleDraw && isOpeningBroadcast()) awaitVisibleSubtitleDraw();
+            if (visibleDraw) {
+                if (outgoing != null && crossfade == null && !pendingReveal && progress == 1f) finishCrossfade();
                 if (pendingReveal) {
                     startCrossfade();
                 }
@@ -1015,7 +1079,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             }
         }
         avatarImageView.setContentDescription(getString(R.string.AccDescrProfilePicture));
-        avatarImageView.setRoundRadius(AndroidUtilities.dp(21));   // Chat header keeps Telegram's own shape.
+        avatarImageView.setRoundRadius(AndroidUtilities.dp(21));
         addView(avatarImageView);
 
         centerChatTitle = resolveCenterChatTitle();
@@ -1156,7 +1220,8 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private Runnable onLongClick = () -> {
         pressed = false;
         bounce.setPressed(false);
-        if (canSearch()) {
+        if (canSearch() && isAttachedToWindow() && isShown()
+                && (parentFragment == null || parentFragment.isHeaderMenuOverlaySourceActive())) {
             if (!app.nimarkogram.messenger.AppConfig.disableVibration) {
                 try {
                     performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP, android.view.HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING);
@@ -1843,12 +1908,14 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
         final int actionBarHeight = ActionBar.getCurrentActionBarHeight();
         final int viewTop = (actionBarHeight - avatarImageView.getMeasuredHeight() - 2) / 2 + (occupyStatusBar ? AndroidUtilities.statusBarHeight : 0);
-        final int subtitleTop = viewTop + dp(glassMode ? 23.66f : 24);
+        int subtitleTop = viewTop + dp(glassMode ? 23.66f : 24);
 
         if (centerChatTitle && !isInlineCenteredAvatar()) {
             int cx = resolveCenteredAvatarCx();
             nmCenteredAvatarCx = cx;
-            avatarImageView.layout(cx - dp(18), viewTop + 1, cx + dp(18), dp(36) + viewTop + 1);
+            final int avatarLeft = cx - avatarImageView.getMeasuredWidth() / 2;
+            avatarImageView.layout(avatarLeft, viewTop + 1, avatarLeft + avatarImageView.getMeasuredWidth(),
+                    viewTop + 1 + avatarImageView.getMeasuredHeight());
         } else {
             avatarImageView.layout(1 + leftPadding, 1 + viewTop, 1 + leftPadding + avatarImageView.getMeasuredWidth(), 1 + viewTop + avatarImageView.getMeasuredHeight());
         }
@@ -1969,9 +2036,19 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
             titleTextView.layout(titleL, titleTop, titleL + titleTextView.getMeasuredWidth(),
                     titleTop + height + titleTextView.getPaddingBottom());
         } else if (subtitle.getVisibility() != GONE) {
-            titleTextView.layout(titleL, viewTop + dp(1.66f) - titleTextView.getPaddingTop(), titleL + titleTextView.getMeasuredWidth(), viewTop + titleTextView.getTextHeight() + dp(1.66f) - titleTextView.getPaddingTop() + titleTextView.getPaddingBottom());
+            int titleTop = viewTop + dp(1.66f);
+            final int nameHeight = titleTextView.getTextHeight();
+            if (glassMode && subtitleTextView != null && hasVisibleStatus && titleTop + nameHeight > subtitleTop) {
+                final int barTop = occupyStatusBar ? AndroidUtilities.statusBarHeight : 0;
+                final int lastTop = barTop + actionBarHeight - subtitleTextView.getTextHeight();
+                final int overlap = titleTop + nameHeight - subtitleTop;
+                subtitleTop += Math.min(overlap / 2, Math.max(0, lastTop - subtitleTop));
+                titleTop = Math.max(barTop, subtitleTop - nameHeight);
+            }
+            final int layoutTop = titleTop - titleTextView.getPaddingTop();
+            titleTextView.layout(titleL, layoutTop, titleL + titleTextView.getMeasuredWidth(), layoutTop + nameHeight + titleTextView.getPaddingBottom());
             if (titleTextLargerCopyView != null) {
-                titleTextLargerCopyView.layout(titleCopyL, viewTop + dp(1.66f), titleCopyL + titleTextLargerCopyView.getMeasuredWidth(), viewTop + titleTextLargerCopyView.getTextHeight() + dp(1.66f));
+                titleTextLargerCopyView.layout(titleCopyL, titleTop, titleCopyL + titleTextLargerCopyView.getMeasuredWidth(), titleTop + titleTextLargerCopyView.getTextHeight());
             }
         } else {
             int titleTop = app.nimarkogram.messenger.AppConfig.hideActionBarStatus ? dp(9) : dp(11);
@@ -2011,7 +2088,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         }
         if (timeItem != null) {
             if (centerChatTitle) {
-                timeItem.layout(nmCenteredAvatarCx + dp(8), dp(5) + viewTop, nmCenteredAvatarCx + dp(42), viewTop + dp(15 + 34));   // NimarkoGram: TTL badge follows the (dynamically centered) avatar's lower-right corner
+                timeItem.layout(nmCenteredAvatarCx + dp(8), dp(5) + viewTop, nmCenteredAvatarCx + dp(42), viewTop + dp(15 + 34));
             } else {
                 final int timerTop = subtitleTop - dp(10);
                 timeItem.layout(
@@ -2176,8 +2253,6 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     }
 
     public void setTitle(CharSequence value, boolean scam, boolean fake, boolean spam, boolean verified, boolean premium, TLRPC.EmojiStatus emojiStatus, boolean animated) {
-        final Drawable previousRightDrawable = titleTextView.getRightDrawable();
-        final Drawable previousRightDrawable2 = titleTextView.getRightDrawable2();
         if (value != null) {
             value = Emoji.replaceEmoji(value, titleTextView.getPaint().getFontMetricsInt(), false);
         }
@@ -2186,6 +2261,13 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 && org.telegram.localization.LocalizationUtils.getLocalizationAsset(LocaleController.getInstance().getCurrentLocale()) != null
                 ? LocaleController.getString(R.string.NM_ScheduledShortTitle) : null;
         final boolean titleChanged = titleTextView.setText(value);
+        updateTitleDecorations(scam, fake, spam, verified, premium, emojiStatus, animated, scheduled, titleChanged);
+    }
+
+    private void updateTitleDecorations(boolean scam, boolean fake, boolean spam, boolean verified, boolean premium,
+                                        TLRPC.EmojiStatus emojiStatus, boolean animated, boolean scheduled, boolean titleChanged) {
+        final Drawable previousRightDrawable = titleTextView.getRightDrawable();
+        final Drawable previousRightDrawable2 = titleTextView.getRightDrawable2();
         if (scheduled) {
             scam = fake = verified = premium = false;
             emojiStatus = null;
@@ -2295,9 +2377,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 ScamDrawable drawable = new ScamDrawable(11, type);
                 drawable.setColor(getThemedColor(type == ScamDrawable.TYPE_SPAM ? Theme.key_text_RedRegular : Theme.key_actionBarDefaultSubtitle));
                 titleTextView.setRightDrawable2(drawable);
-                rightDrawable2ContentDescription = getString(type == ScamDrawable.TYPE_SPAM ? R.string.SpamBadge : R.string.ScamMessage);
-                rightDrawableIsScamOrVerified = true;
             }
+            rightDrawable2ContentDescription = getString(type == ScamDrawable.TYPE_SPAM ? R.string.SpamBadge : R.string.ScamMessage);
+            rightDrawableIsScamOrVerified = true;
         } else if (badgeInSlot2) {
             titleTextView.setRightDrawable2(badgeEmojiDrawable);
             rightDrawableIsScamOrVerified = false;
@@ -2420,14 +2502,22 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 user = null;
             }
             if (user == null && chat == null) return;
-            boolean premium = user != null && user.premium;
+            boolean premium = false;
             TLRPC.EmojiStatus emojiStatus = null;
             if (user != null) emojiStatus = user.emoji_status;
             else if (chat != null) emojiStatus = chat.emoji_status;
             boolean verified = (user != null && user.verified) || (chat != null && chat.verified);
             boolean scam = (user != null && user.scam) || (chat != null && chat.scam);
             boolean fake = (user != null && user.fake) || (chat != null && chat.fake);
-            setTitle(titleTextView.getText(), scam, fake, verified, premium, emojiStatus, animated);
+            boolean spam = false;
+            if (user != null) {
+                MessagesController controller = MessagesController.getInstance(currentAccount);
+                premium = controller.isPremiumUser(user);
+                spam = user.id == parentFragment.getDialogId() && parentFragment.getChatMode() == ChatActivity.MODE_DEFAULT
+                        && controller.isDialogSpam(user.id);
+                if (spam || MessagesController.isSupportUser(user) || controller.isSuspiciousPeer(user.id)) emojiStatus = null;
+            }
+            updateTitleDecorations(scam, fake, spam, verified, premium && !spam, emojiStatus, animated, false, false);
         } catch (Throwable ignored) {}
     }
 
@@ -2479,6 +2569,16 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     private Drawable verifiedBackground;
     private Drawable verifiedCheck;
     private Drawable verifiedDrawable;
+
+    private static int subtitleColorKey(boolean online) {
+        return online ? Theme.key_chat_status : Theme.key_actionBarDefaultSubtitle;
+    }
+
+    public void setSubtitle(CharSequence value, boolean online) {
+        lastSubtitleColorKey = subtitleColorKey(online);
+        setSubtitle(value);
+        if (!subtitleTransitionRunning) applySubtitleColor();
+    }
 
     public void setSubtitle(CharSequence value) {
         if (app.nimarkogram.messenger.AppConfig.hideActionBarStatus) {
@@ -2930,7 +3030,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                 subtitle.setAlpha(1f);
             }
         }
-        lastSubtitleColorKey = useOnlineColor ? Theme.key_chat_status : Theme.key_actionBarDefaultSubtitle;
+        lastSubtitleColorKey = subtitleColorKey(useOnlineColor);
         if (lastSubtitle == null) {
             if (subtitleTextView != null) {
                 setSubtitleTextSmooth(newSubtitle);
@@ -2949,8 +3049,9 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     public static CharSequence getChatSubtitle(TLRPC.Chat chat, TLRPC.ChatFull info, int onlineCount) {
         CharSequence newSubtitle = null;
         if (ChatObject.isChannel(chat)) {
-            final int participantsCount = info != null && info.participants_count != 0
-                    ? info.participants_count : chat.megagroup ? chat.participants_count : 0;
+            final int participantsCount = chat.megagroup
+                    ? (info != null && info.participants_count != 0 ? info.participants_count : chat.participants_count)
+                    : ChatObject.getChannelSubscriberCount(chat, info);
             if (participantsCount != 0) {
                 if (chat.megagroup) {
                     if (onlineCount > 1) {
@@ -2959,12 +3060,13 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
                         newSubtitle = LocaleController.formatPluralString("Members", participantsCount);
                     }
                 } else {
-                    int[] result = new int[1];
-                    boolean ignoreShort = AndroidUtilities.isAccessibilityScreenReaderEnabled();
-                    String shortNumber = ignoreShort ? String.valueOf(result[0] = participantsCount) : LocaleController.formatShortNumber(participantsCount, result);
-                    if (chat.megagroup) {
-                        newSubtitle = LocaleController.formatPluralString("Members", result[0]).replace(String.format("%d", result[0]), shortNumber);
+                    if (participantsCount < 1000 || AndroidUtilities.isAccessibilityScreenReaderEnabled()) {
+                        newSubtitle = LocaleController.formatPluralString("Subscribers", participantsCount);
+                    } else if (app.nimarkogram.messenger.AppConfig.noRounding) {
+                        newSubtitle = LocaleController.formatPluralStringComma("Subscribers", participantsCount);
                     } else {
+                        int[] result = new int[1];
+                        String shortNumber = LocaleController.formatShortNumber(participantsCount, result);
                         newSubtitle = LocaleController.formatPluralString("Subscribers", result[0]).replace(String.format("%d", result[0]), shortNumber);
                     }
                 }
@@ -3172,6 +3274,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (currentTypingDrawable != null) currentTypingDrawable.start();
         registerWithActionBarIfAttached();
         if (parentFragment != null) {
             NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.didUpdateConnectionState);
@@ -3202,6 +3305,12 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
 
     @Override
     protected void onDetachedFromWindow() {
+        if (pressed) {
+            pressed = false;
+            bounce.setPressed(false);
+            AndroidUtilities.cancelRunOnUIThread(onLongClick);
+        }
+        if (currentTypingDrawable != null) currentTypingDrawable.stop();
         super.onDetachedFromWindow();
         subtitleScrollingState = null;
         clearMenuAvatarOwner(menuAvatarOwner);
@@ -3485,6 +3594,7 @@ public class ChatAvatarContainer extends FrameLayout implements FactorAnimator.T
         if (actionBar != null) {
             actionBar.checkAvatarContainerWidth(
                     (animated || subtitleTransitionRunning || shouldUseCompactTitleIsland())
+                            && (!isBroadcastChatHeader() || ProfileAppearanceMotion.isEnabled())
                             && isLaidOut() && actionBar.isLaidOut());
         }
     }

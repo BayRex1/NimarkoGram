@@ -1,5 +1,7 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
+/* Copyright github.com/arsLan4k1390, 2022-2026. Licensed under GNU GPL v2 or later. */
+
 package app.nimarkogram.messenger.icons.icon_replaces;
 
 import static app.nimarkogram.messenger.icons.IconReplaceUtils.put;
@@ -61,7 +63,7 @@ public class SolarIconReplace extends BaseIconReplace {
         put(replaces, R.drawable.outline_header_search, R.drawable.ic_ab_search_solar);
         put(replaces, R.drawable.ic_arrow_drop_down, R.drawable.ic_arrow_drop_down_solar);
         put(replaces, R.drawable.menu_feature_code, R.drawable.msg_pin_code_solar);
-        put(replaces, R.drawable.iv_code, R.drawable.msg_pin_code_solar);
+        put(replaces, R.drawable.iv_code, R.drawable.icon_json_solar);
         put(replaces, R.drawable.menu_website, R.drawable.ic_goinline_solar);
         put(replaces, R.drawable.msg_go_down, R.drawable.ic_arrow_drop_down_solar);
         put(replaces, R.drawable.ic_call, R.drawable.profile_phone_solar);
@@ -170,7 +172,7 @@ public class SolarIconReplace extends BaseIconReplace {
         put(replaces, R.drawable.news_compact, R.drawable.ng_news_compact_solar);
         put(replaces, R.drawable.news_expanded, R.drawable.ng_news_expanded_solar);
         put(replaces, R.drawable.news_added, R.drawable.tabs_news_24_solar);
-        put(replaces, R.drawable.news_chats, R.drawable.msg_message_solar);
+        put(replaces, R.drawable.news_chats, R.drawable.msg_discussion_solar);
         put(replaces, R.drawable.news_removed, R.drawable.msg_leave_solar);
         put(replaces, R.drawable.msg_download, R.drawable.msg_download_solar);
         put(replaces, R.drawable.msg_edit, R.drawable.msg_edit_solar);
@@ -421,6 +423,7 @@ public class SolarIconReplace extends BaseIconReplace {
         put(replaces, R.drawable.settings_features, R.drawable.filter_light_solar);
         put(replaces, R.drawable.camera, R.drawable.camera_solar);
         CoreIconReplacements.apply(this);
+        replaces.put(R.drawable.input_dictation, R.drawable.ng_input_dictation_solar);
         RecordDeleteIconReplacements.apply(this, R.drawable.ng_record_delete_body_solar, R.drawable.ng_record_delete_lid_solar);
         put(replaces, R.drawable.ng_file_download, R.drawable.ng_file_download_solar);
         put(replaces, R.drawable.ng_header_download, R.drawable.ng_header_download_solar);
@@ -441,5 +444,6 @@ public class SolarIconReplace extends BaseIconReplace {
         CompactInstantViewIconReplacements.apply(this);
         SolarMediaSemanticIconReplacements.apply(this);
         GramIconReplacements.solar(this);
+        DrawableAliasReplacements.solar(this);
     }
 }

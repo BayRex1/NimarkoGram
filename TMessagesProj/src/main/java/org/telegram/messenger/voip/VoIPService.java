@@ -36,7 +36,6 @@ import android.bluetooth.BluetoothProfile;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -223,6 +222,12 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private static final int PROXIMITY_SCREEN_OFF_WAKE_LOCK = 32;
 	private static final long PROXIMITY_NEAR_DEBOUNCE_MS = 160L;
 	private static volatile VoIPService sharedInstance;
+	private final Object audioOwner = new Object();
+
+	static Object currentAudioOwner() {
+		final VoIPService service = sharedInstance;
+		return service == null || service.serviceDestroyed || service.isCallEnded ? null : service.audioOwner;
+	}
 	private static Runnable setModeRunnable;
 	private static final Object sync = new Object();
 	private static long soundServiceGeneration;
@@ -255,6 +260,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private int proximityNearGeneration;
 	private boolean isHeadsetPlugged;
 	private int previousAudioOutput = -1;
+	private int audioRouteGeneration;
+	private boolean wiredPlugHandled;
 	private ArrayList<StateListener> stateListeners = new ArrayList<>();
 	private MediaPlayer ringtonePlayer;
 	private Vibrator vibrator;
@@ -383,6 +390,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private int signalBarCount;
 	private int remoteAudioState = Instance.AUDIO_STATE_ACTIVE;
 	private boolean audioConfigured;
+	private boolean applyingOutgoingRoute;
 	private int audioRouteToSet = AUDIO_ROUTE_BLUETOOTH;
 	private boolean speakerphoneStateToSet;
 	private CallConnection systemCallConnection;
@@ -577,13 +585,13 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private BluetoothProfile.ServiceListener serviceListener = new BluetoothProfile.ServiceListener() {
 		@Override
 		public void onServiceDisconnected(int profile) {
-
+			fetchingBluetoothDeviceName = false;
 		}
 
 		@Override
 		public void onServiceConnected(int profile, BluetoothProfile proxy) {
 			try {
-				if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+				if (!serviceDestroyed && !isCallEnded && isBtHeadsetConnected && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
 					for (BluetoothDevice device : proxy.getConnectedDevices()) {
 						if (proxy.getConnectionState(device) != BluetoothProfile.STATE_CONNECTED) {
 							continue;
@@ -592,10 +600,16 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 						break;
 					}
 				}
-				BluetoothAdapter.getDefaultAdapter().closeProfileProxy(profile, proxy);
-				fetchingBluetoothDeviceName = false;
 			} catch (Throwable e) {
 				FileLog.e(e);
+			} finally {
+				fetchingBluetoothDeviceName = false;
+				try {
+					BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+					if (adapter != null) adapter.closeProfileProxy(profile, proxy);
+				} catch (Exception e) {
+					FileLog.e(e);
+				}
 			}
 		}
 	};
@@ -607,24 +621,22 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 
 		@Override
 		public void onReceive(Context context, Intent intent) {
+			if (serviceDestroyed || isCallEnded || sharedInstance != null && sharedInstance != VoIPService.this) return;
 			if (ACTION_HEADSET_PLUG.equals(intent.getAction())) {
-				isHeadsetPlugged = intent.getIntExtra("state", 0) == 1;
-				if (isHeadsetPlugged) {
-					AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
-					VoipAudioManager vam = VoipAudioManager.get();
-					if (vam.isSpeakerphoneOn()) {
-						previousAudioOutput = 0;
-					} else if (VoipAudioManager.get().isBluetoothOn()) {
-						previousAudioOutput = 2;
-					} else {
-						previousAudioOutput = 1;
-					}
-					setAudioOutput(1);
-				} else {
-					if (previousAudioOutput >= 0) {
-						setAudioOutput(previousAudioOutput);
-						previousAudioOutput = -1;
-					}
+				final boolean plugged = intent.getIntExtra("state", 0) == 1;
+				if (plugged && wiredPlugHandled) return;
+				boolean wiredChanged = plugged != isHeadsetPlugged;
+				wiredPlugHandled = plugged;
+				isHeadsetPlugged = plugged;
+				if (plugged) {
+					previousAudioOutput = VoipAudioManager.get().isSpeakerphoneOn() ? 0 : isBluetoothOn() ? 2 : 1;
+					applyAudioOutput(1);
+				} else if (previousAudioOutput >= 0) {
+					int restore = previousAudioOutput;
+					previousAudioOutput = -1;
+					applyAudioOutput(restore == 2 && !isBluetoothHeadsetConnected() ? 1 : restore);
+				} else if (wiredChanged) {
+					notifyAudioRouteChanged();
 				}
 				checkIsNear();
 				updateOutputGainControlState();
@@ -634,7 +646,11 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				if (BuildVars.LOGS_ENABLED) {
 					FileLog.e("bt headset state = " + intent.getIntExtra(BluetoothProfile.EXTRA_STATE, 0));
 				}
-				updateBluetoothHeadsetState(intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED) == BluetoothProfile.STATE_CONNECTED);
+				if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+					checkUpdateBluetoothHeadset();
+				} else {
+					updateBluetoothHeadsetState(intent.getIntExtra(BluetoothProfile.EXTRA_STATE, BluetoothProfile.STATE_DISCONNECTED) == BluetoothProfile.STATE_CONNECTED);
+				}
 			} else if (AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED.equals(intent.getAction())) {
 				int state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, AudioManager.SCO_AUDIO_STATE_DISCONNECTED);
 				if (BuildVars.LOGS_ENABLED) {
@@ -646,6 +662,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 						return;
 					}
 				}
+				if (!isBtHeadsetConnected && (state == AudioManager.SCO_AUDIO_STATE_CONNECTING
+						|| state == AudioManager.SCO_AUDIO_STATE_CONNECTED)) return;
 				bluetoothScoConnecting = state == AudioManager.SCO_AUDIO_STATE_CONNECTING;
 				bluetoothScoActive = state == AudioManager.SCO_AUDIO_STATE_CONNECTED;
 				if (bluetoothScoActive) {
@@ -949,6 +967,11 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			return START_NOT_STICKY;
 		}
 
+		if (!foregroundStarted && VoIPPreNotificationService.requiresForegroundStart(intent)
+				&& !startInitialForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)) {
+			return rejectStart(intent, startId);
+		}
+
 		final int account = intent == null ? -1 : intent.getIntExtra("account", -1);
 		if (!UserConfig.isValidAccount(account)) return rejectStart(intent, startId);
 		final long userID = intent.getLongExtra("user_id", 0), chatID = intent.getLongExtra("chat_id", 0);
@@ -957,6 +980,12 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				&& intent.getByteArrayExtra("joinConference") == null;
 		VoIPPreNotificationService.IncomingCall incoming = incomingPrivate ? VoIPPreNotificationService.getIncomingCall(intent) : null;
 		if (incomingPrivate && incoming == null) return rejectStart(intent, startId);
+		if (incoming != null && intent.getBooleanExtra("accept", false)
+				&& Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+				&& (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+				|| incoming.call.video && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)) {
+			return rejectStart(intent, startId);
+		}
 		final long ownerId = incoming == null ? UserConfig.getInstance(account).getClientUserId() : incoming.ownerId;
 		final long ownerSession = incoming == null
 				? app.nimarkogram.messenger.notifications.InAppNotifications.session(account) : incoming.ownerSession;
@@ -974,10 +1003,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		currentAccount = account;
 		privateCall = incoming == null ? null : incoming.call;
-		try {
-			startInitialForeground();
-		} catch (RuntimeException e) {
-			FileLog.e(e);
+		final boolean promoted = foregroundStarted ? ensureForegroundType() : startInitialForeground(getCurrentForegroundType());
+		if (!promoted) {
 			VoIPPreNotificationService.abandonServiceOwner(this);
 			VoIPPreNotificationService.rejectIncomingCall(incoming);
 			return rejectStart(intent, startId);
@@ -1163,7 +1190,12 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 
 	private int rejectStart(Intent intent, int startId) {
 		VoIPPreNotificationService.cancelIncomingCall(intent);
-		if (!serviceInitialized && sharedInstance == null) stopSelfResult(startId);
+		if (!serviceInitialized && sharedInstance == null) {
+			if (stopSelfResult(startId) && foregroundStarted) {
+				stopForeground(true);
+				foregroundStarted = false;
+			}
+		}
 		return START_NOT_STICKY;
 	}
 
@@ -1409,7 +1441,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		req.peer.id = privateCall.id;
 		req.peer.access_hash = privateCall.access_hash;
 		ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> AndroidUtilities.runOnUIThread(() -> {
-			if (!VoIPPreNotificationService.isCurrentServiceAction(this, owner)) {
+			if (currentState != 0 || !VoIPPreNotificationService.isCurrentServiceAction(this, owner)) {
 				return;
 			}
 			if (BuildVars.LOGS_ENABLED) {
@@ -1487,7 +1519,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	public void createCaptureDevice(boolean screencast) {
 		if (screencast) {
 			gotMediaProjection = true;
-			updateCurrentForegroundType();
+			if (!ensureForegroundType()) {
+				gotMediaProjection = false;
+				return;
+			}
 		}
 
 		int index = screencast ? CAPTURE_DEVICE_SCREEN : CAPTURE_DEVICE_CAMERA;
@@ -4473,7 +4508,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void switchToSpeaker() {
+		final int generation = audioRouteGeneration;
 		AndroidUtilities.runOnUIThread(() -> {
+			if (serviceDestroyed || isCallEnded || sharedInstance != this || generation != audioRouteGeneration) return;
 			VoipAudioManager vam = VoipAudioManager.get();
 			if ((isBluetoothHeadsetConnected() && hasEarpiece()) || isHeadsetPlugged || isSpeakerphoneOn()) {
 				checkIsNear();
@@ -4482,7 +4519,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			vam.setSpeakerphoneOn(true);
 			audioRouteToSet = AUDIO_ROUTE_SPEAKER;
 			checkIsNear();
+			final int route = audioRouteGeneration;
 			vam.isBluetoothAndSpeakerOnAsync((isBluetoothOn, isSpeakerOn) -> {
+				if (serviceDestroyed || isCallEnded || sharedInstance != this || route != audioRouteGeneration) return;
 				checkIsNear();
 				updateOutputGainControlState();
 				for (StateListener l : stateListeners) {
@@ -4492,8 +4531,32 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}, 500);
 	}
 
+	static void onBluetoothRouteRejected(Object owner) {
+		final VoIPService service = sharedInstance;
+		if (service == null || service.audioOwner != owner || service.serviceDestroyed || service.isCallEnded
+				|| !service.needSwitchToBluetoothAfterScoActivates) return;
+		service.needSwitchToBluetoothAfterScoActivates = false;
+		service.bluetoothScoConnecting = false;
+		service.audioRouteToSet = service.getCurrentAudioRoute();
+		service.checkIsNear();
+		service.notifyAudioRouteChanged();
+	}
+
+	private int availableBluetoothRouteId() {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || USE_CONNECTION_SERVICE) return 0;
+		try {
+			AudioDeviceInfo device = VoipAudioManager.get().findBluetoothDevice();
+			return device == null ? -1 : device.getId();
+		} catch (RuntimeException error) {
+			FileLog.e(error);
+			return -1;
+		}
+	}
+
 	public void toggleSpeakerphoneOrShowRouteSheet(Context context, boolean fromOverlayWindow, Integer selectedPos) {
 		if (isBluetoothHeadsetConnected() && hasEarpiece()) {
+			final int menuGeneration = audioRouteGeneration;
+			final int bluetoothRoute = availableBluetoothRouteId();
 			BottomSheet.Builder builder = new BottomSheet.Builder(context)
 					.setTitle(LocaleController.getString(R.string.VoipOutputDevices), true)
 					.selectedPos(selectedPos)
@@ -4505,9 +4568,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 							new int[]{R.drawable.msg_call_speaker,
 									isHeadsetPlugged ? R.drawable.calls_menu_headset : R.drawable.msg_call_earpiece,
 									R.drawable.msg_call_bluetooth}, (dialog, which) -> {
-								if (getSharedInstance() == null) {
-									return;
-								}
+								if (sharedInstance != this || serviceDestroyed || isCallEnded || menuGeneration != audioRouteGeneration) return;
+								if (which == 2 && (!isBluetoothHeadsetConnected() || bluetoothRoute < 0
+										|| bluetoothRoute != availableBluetoothRouteId())) return;
 								setAudioOutput(which);
 							});
 
@@ -4531,6 +4594,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			builder.show();
 			return;
 		}
+		++audioRouteGeneration;
+		previousAudioOutput = -1;
 		if (USE_CONNECTION_SERVICE && systemCallConnection != null && systemCallConnection.getCallAudioState() != null) {
 			if (hasEarpiece()) {
 				boolean speakerOn = systemCallConnection.getCallAudioState().getRoute()
@@ -4558,7 +4623,9 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				audioRouteToSet = bluetoothOn ? AUDIO_ROUTE_BLUETOOTH : AUDIO_ROUTE_EARPIECE;
 			}
 			checkIsNear();
+			final int route = audioRouteGeneration;
 			vam.isBluetoothAndSpeakerOnAsync((isBluetoothOn, isSpeakerOn) -> {
+				if (serviceDestroyed || isCallEnded || sharedInstance != this || route != audioRouteGeneration) return;
 				checkIsNear();
 				updateOutputGainControlState();
 				for (StateListener l : stateListeners) {
@@ -4578,6 +4645,13 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void setAudioOutput(int which) {
+		previousAudioOutput = -1;
+		applyAudioOutput(which);
+	}
+
+	private void applyAudioOutput(int which) {
+		++audioRouteGeneration;
+		if (which == 0 || which == 1) needSwitchToBluetoothAfterScoActivates = false;
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("setAudioOutput " + which);
 		}
@@ -4619,7 +4693,6 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					audioRouteToSet = AUDIO_ROUTE_BLUETOOTH;
 					break;
 				case 1:
-					needSwitchToBluetoothAfterScoActivates = false;
 					if (bluetoothScoActive || bluetoothScoConnecting) {
 						vam.stopBluetooth();
 						bluetoothScoActive = false;
@@ -4630,7 +4703,6 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 					audioRouteToSet = AUDIO_ROUTE_EARPIECE;
 					break;
 				case 0:
-					needSwitchToBluetoothAfterScoActivates = false;
 					if (bluetoothScoActive || bluetoothScoConnecting) {
 						vam.stopBluetooth();
 						bluetoothScoActive = false;
@@ -4675,6 +4747,29 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		return speakerphoneStateToSet;
 	}
 
+	public boolean canPlaySpokenBeforeAnswer() {
+		final int state = getCallState();
+		return (state == STATE_REQUESTING || state == STATE_WAITING || state == STATE_RINGING)
+				&& isOutgoing() && getUser() != null && groupCall == null && !isConference()
+				&& !serviceDestroyed && !isCallEnded && !endCallAfterRequest && (!audioConfigured || hasAudioFocus);
+	}
+
+	public boolean isCallAudioPending() {
+		return !audioConfigured || applyingOutgoingRoute
+				|| (needSwitchToBluetoothAfterScoActivates || bluetoothScoConnecting) && getCurrentAudioRoute() != AUDIO_ROUTE_BLUETOOTH;
+	}
+
+	public int getPendingCallAudioRoute() {
+		if (needSwitchToBluetoothAfterScoActivates || bluetoothScoConnecting) return AUDIO_ROUTE_BLUETOOTH;
+		if (audioConfigured) return getCurrentAudioRoute();
+		if (isBluetoothHeadsetConnected()) return audioRouteToSet;
+		return speakerphoneStateToSet ? AUDIO_ROUTE_SPEAKER : AUDIO_ROUTE_EARPIECE;
+	}
+
+	public int getAudioRouteGeneration() {
+		return audioRouteGeneration;
+	}
+
 	public int getCurrentAudioRoute() {
 		if (USE_CONNECTION_SERVICE) {
 			if (systemCallConnection != null && systemCallConnection.getCallAudioState() != null) {
@@ -4692,7 +4787,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		if (audioConfigured) {
 			VoipAudioManager vam = VoipAudioManager.get();
-			if (vam.isBluetoothOn()) {
+			if (isBluetoothOn()) {
 				return AUDIO_ROUTE_BLUETOOTH;
 			} else if (vam.isSpeakerphoneOn()) {
 				return AUDIO_ROUTE_SPEAKER;
@@ -4741,7 +4836,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		Notification.Builder builder = new Notification.Builder(this)
 				.setContentText(name)
-				.setContentIntent(PendingIntent.getActivity(this, 50, intent, PendingIntent.FLAG_MUTABLE));
+				.setContentIntent(VoIPPreNotificationService.notificationActivity(this, 50, intent));
 		if (isConference()) {
 			builder.setContentTitle(LocaleController.getString(R.string.VoipConference));
 			builder.setSmallIcon(isMicMute() ? R.drawable.voicechat_muted : R.drawable.voicechat_active);
@@ -4757,12 +4852,17 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			Intent endIntent = VoIPPreNotificationService.bindOwner(new Intent(this, VoIPActionsReceiver.class), this);
 			if (endIntent == null) return;
 			endIntent.setAction(getPackageName() + ".END_CALL");
-			if (isConference()) {
-				builder.addAction(R.drawable.ic_call_end_white_24dp, LocaleController.getString(R.string.VoipConferenceLeave), PendingIntent.getBroadcast(this, 0, endIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-			} else if (groupCall != null) {
-				builder.addAction(R.drawable.ic_call_end_white_24dp, ChatObject.isChannelOrGiga(chat) ? LocaleController.getString(R.string.VoipChannelLeaveAlertTitle) : LocaleController.getString(R.string.VoipGroupLeaveAlertTitle), PendingIntent.getBroadcast(this, 0, endIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
-			} else {
-				builder.addAction(R.drawable.ic_call_end_white_24dp, LocaleController.getString(R.string.VoipEndCall), PendingIntent.getBroadcast(this, 0, endIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+			final PendingIntent endAction = VoIPPreNotificationService.notificationAction(this, endIntent);
+			if (endAction != null) {
+				final int label;
+				if (isConference()) {
+					label = R.string.VoipConferenceLeave;
+				} else if (groupCall != null) {
+					label = ChatObject.isChannelOrGiga(chat) ? R.string.VoipChannelLeaveAlertTitle : R.string.VoipGroupLeaveAlertTitle;
+				} else {
+					label = R.string.VoipEndCall;
+				}
+				builder.addAction(R.drawable.ic_call_end_white_24dp, LocaleController.getString(label), endAction);
 			}
 			builder.setPriority(Notification.PRIORITY_MAX);
 		}
@@ -4784,22 +4884,12 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 		try {
 			if (!VoIPPreNotificationService.isServiceOwnerCurrent(this)) return;
-			if (foregroundStarted) {
-				try {
-					stopForeground(true);
-				} catch (Exception e) {
-					FileLog.e(e);
-				}
-			}
-			foregroundStarted = true;
-			if (Build.VERSION.SDK_INT >= 33) {
-				startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = builder.getNotification(), lastForegroundType = getCurrentForegroundType());
-			} else {
-				startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = builder.getNotification());
-			}
-		} catch (Exception e) {
-			if (photo != null && e instanceof IllegalArgumentException) {
+			publishForeground(ID_ONGOING_CALL_NOTIFICATION, builder.getNotification(), getCurrentForegroundType());
+		} catch (IllegalArgumentException e) {
+			if (photo != null) {
 				showNotification(name, null);
+			} else {
+				FileLog.e(e);
 			}
 		}
 	}
@@ -5066,7 +5156,10 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public void acceptIncomingCall() {
-		updateCurrentForegroundType();
+		if (!ensureForegroundType()) {
+			callFailed();
+			return;
+		}
 		MessagesController.getInstance(currentAccount).ignoreSetOnline = false;
 		stopRinging();
 		showNotification();
@@ -5261,7 +5354,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void startRinging() {
-		if (currentState == STATE_WAITING_INCOMING) {
+		if (currentState != 0 || sharedInstance != this || isCallEnded || serviceDestroyed) {
 			return;
 		}
 		if (USE_CONNECTION_SERVICE && systemCallConnection != null) {
@@ -5271,6 +5364,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			FileLog.d("starting ringing for call " + privateCall.id);
 		}
 		dispatchStateChanged(STATE_WAITING_INCOMING);
+		MediaController.onIncomingCall();
 		if (!notificationsDisabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
 			showIncomingNotification(ContactsController.formatName(user.first_name, user.last_name), user, privateCall.video, 0);
 			if (BuildVars.LOGS_ENABLED) {
@@ -5464,69 +5558,38 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		}
 	}
 
-	private void startInitialForeground() {
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-			if (privateCall != null) {
-				NotificationsController.checkOtherNotificationsChannel();
-				Notification.Builder bldr = new Notification.Builder(this, NotificationsController.OTHER_NOTIFICATIONS_CHANNEL)
-						.setContentTitle(LocaleController.getString(R.string.VoipOutgoingCall))
-						.setShowWhen(false);
-				if (groupCall != null) {
-					bldr.setSmallIcon(isMicMute() ? R.drawable.voicechat_muted : R.drawable.voicechat_active);
-				} else {
-					bldr.setSmallIcon(R.drawable.call);
-				}
-				foregroundStarted = true;
-				if (Build.VERSION.SDK_INT >= 33) {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build(), lastForegroundType = getCurrentForegroundType());
-				} else {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build());
-				}
-			} else {
-				NotificationsController.checkOtherNotificationsChannel();
-				Notification.Builder bldr = new Notification.Builder(this, NotificationsController.OTHER_NOTIFICATIONS_CHANNEL)
-						.setContentTitle(LocaleController.getString(R.string.VoipCallEnded))
-						.setShowWhen(false);
-				bldr.setSmallIcon(R.drawable.call);
-				foregroundStarted = true;
-				if (Build.VERSION.SDK_INT >= 33) {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build(), lastForegroundType = getCurrentForegroundType());
-				} else {
-					startForeground(foregroundId = ID_ONGOING_CALL_NOTIFICATION, foregroundNotification = bldr.build());
-				}
-			}
-		}
+	private boolean startInitialForeground(int type) {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true;
+		NotificationsController.checkOtherNotificationsChannel();
+		Notification notification = new Notification.Builder(this, NotificationsController.OTHER_NOTIFICATIONS_CHANNEL)
+				.setContentTitle(LocaleController.getString(R.string.VoipInCallBranding))
+				.setSmallIcon(R.drawable.call)
+				.setShowWhen(false)
+				.setOnlyAlertOnce(true)
+				.build();
+		return publishForeground(ID_ONGOING_CALL_NOTIFICATION, notification, type);
 	}
 
 	private void checkUpdateBluetoothHeadset() {
-		if (USE_CONNECTION_SERVICE || isCallEnded) return;
+		if (USE_CONNECTION_SERVICE || serviceDestroyed || isCallEnded || sharedInstance != null && sharedInstance != this) return;
 		try {
 			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 				AudioDeviceInfo device = VoipAudioManager.get().findBluetoothDevice();
 				if (device != null) {
 					currentBluetoothDeviceName = device.getProductName().toString();
 				}
-				updateBluetoothHeadsetState(device != null);
-				for (StateListener l : stateListeners) {
-					l.onAudioSettingsChanged();
-				}
+				if (!updateBluetoothHeadsetState(device != null)) notifyAudioRouteChanged();
 			} else if (btAdapter == null || !btAdapter.isEnabled()) {
 				updateBluetoothHeadsetState(false);
 			} else if (Build.VERSION.SDK_INT < 24) {
 				int headsetState = btAdapter.getProfileConnectionState(BluetoothProfile.HEADSET);
-				updateBluetoothHeadsetState(headsetState == BluetoothProfile.STATE_CONNECTED);
-				for (StateListener l : stateListeners) {
-					l.onAudioSettingsChanged();
-				}
+				if (!updateBluetoothHeadsetState(headsetState == BluetoothProfile.STATE_CONNECTED)) notifyAudioRouteChanged();
 			} else {
 				MediaRouter router = (MediaRouter) getSystemService(Context.MEDIA_ROUTER_SERVICE);
 				MediaRouter.RouteInfo route = router.getSelectedRoute(MediaRouter.ROUTE_TYPE_LIVE_AUDIO);
 				if (PermissionRequest.hasPermission(Manifest.permission.BLUETOOTH_CONNECT) && route.getDeviceType() == MediaRouter.RouteInfo.DEVICE_TYPE_BLUETOOTH) {
 					int headsetState = btAdapter.getProfileConnectionState(BluetoothProfile.HEADSET);
-					updateBluetoothHeadsetState(headsetState == BluetoothProfile.STATE_CONNECTED);
-					for (StateListener l : stateListeners) {
-						l.onAudioSettingsChanged();
-					}
+					if (!updateBluetoothHeadsetState(headsetState == BluetoothProfile.STATE_CONNECTED)) notifyAudioRouteChanged();
 				} else {
 					AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 					updateBluetoothHeadsetState(am.isBluetoothA2dpOn());
@@ -5684,6 +5747,15 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 						}
 					updateOutputGainControlState();
 					audioConfigured = true;
+					if (isOutgoing && user != null && groupCall == null) {
+						applyingOutgoingRoute = true;
+						Utilities.globalQueue.postRunnable(() -> AndroidUtilities.runOnUIThread(() -> {
+							applyingOutgoingRoute = false;
+							if (!isCallEnded && !serviceDestroyed && sharedInstance == this) {
+								MediaController.onCallAudioConfigured(this);
+							}
+						}));
+					}
 				});
 			});
 		}
@@ -5708,14 +5780,16 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	private void fetchBluetoothDeviceName() {
-		if (fetchingBluetoothDeviceName) {
-			return;
-		}
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || fetchingBluetoothDeviceName) return;
 		try {
 			currentBluetoothDeviceName = null;
+			BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
 			fetchingBluetoothDeviceName = true;
-			BluetoothAdapter.getDefaultAdapter().getProfileProxy(this, serviceListener, BluetoothProfile.HEADSET);
+			if (adapter == null || !adapter.getProfileProxy(this, serviceListener, BluetoothProfile.HEADSET)) {
+				fetchingBluetoothDeviceName = false;
+			}
 		} catch (Throwable e) {
+			fetchingBluetoothDeviceName = false;
 			FileLog.e(e);
 		}
 	}
@@ -5883,16 +5957,24 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			hasAudioFocus = true;
 		} else {
 			hasAudioFocus = false;
+			MediaController.onCallAudioFocusLost(this);
 		}
 	}
 
-	private void updateBluetoothHeadsetState(boolean connected) {
+	private void notifyAudioRouteChanged() {
+		for (StateListener l : stateListeners) {
+			l.onAudioSettingsChanged();
+		}
+	}
+
+	private boolean updateBluetoothHeadsetState(boolean connected) {
 		boolean routePending = needSwitchToBluetoothAfterScoActivates || bluetoothScoActive || bluetoothScoConnecting
 				|| currentBluetoothDeviceName != null || audioRouteToSet == AUDIO_ROUTE_BLUETOOTH || previousAudioOutput == 2;
-		if (connected == isBtHeadsetConnected && (connected || !routePending)) return;
+		if (connected == isBtHeadsetConnected && (connected || !routePending)) return false;
 		if (BuildVars.LOGS_ENABLED) {
 			FileLog.d("updateBluetoothHeadsetState: " + connected);
 		}
+		final int generation = ++audioRouteGeneration;
 		isBtHeadsetConnected = connected;
 		if (!connected) {
 			needSwitchToBluetoothAfterScoActivates = false;
@@ -5917,8 +5999,15 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 				}
 				if (!hasRtmpStream()) {
 					needSwitchToBluetoothAfterScoActivates = true;
+					final int requestedDevice = availableBluetoothRouteId();
 					AndroidUtilities.runOnUIThread(() -> {
-						if (isCallEnded || sharedInstance != this || !isBtHeadsetConnected || !needSwitchToBluetoothAfterScoActivates) return;
+						if (serviceDestroyed || isCallEnded || sharedInstance != this || generation != audioRouteGeneration
+								|| !isBtHeadsetConnected || !needSwitchToBluetoothAfterScoActivates) return;
+						if (requestedDevice >= 0 && requestedDevice != availableBluetoothRouteId()) {
+							needSwitchToBluetoothAfterScoActivates = false;
+							checkUpdateBluetoothHeadset();
+							return;
+						}
 						try {
 							vam.startBluetooth();
 						} catch (Throwable ignore) {
@@ -5934,9 +6023,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			VoipAudioManager.get().setBluetoothOn(false);
 		}
 		checkIsNear();
-		for (StateListener l : stateListeners) {
-			l.onAudioSettingsChanged();
-		}
+		notifyAudioRouteChanged();
+		return true;
 	}
 
 	public String getLastError() {
@@ -6087,10 +6175,11 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 		Intent intent = VoIPPreNotificationService.bindOwner(new Intent(this, LaunchActivity.class).setAction("voip"), this);
 		if (intent == null) return;
 
+		final PendingIntent contentIntent = VoIPPreNotificationService.notificationActivity(this, 0, intent);
 		Notification.Builder builder = new Notification.Builder(this)
 				.setContentTitle(video ? LocaleController.getString(R.string.VoipInVideoCallBranding) : LocaleController.getString(R.string.VoipInCallBranding))
 				.setSmallIcon(R.drawable.call)
-				.setContentIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_MUTABLE));
+				.setContentIntent(contentIntent);
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
 			SharedPreferences nprefs = MessagesController.getGlobalNotificationsSettings();
 			int chanIndex = nprefs.getInt("calls_notification_channel", 0);
@@ -6153,7 +6242,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			endTitle = new SpannableString(endTitle);
 			((SpannableString) endTitle).setSpan(new ForegroundColorSpan(0xFFF44336), 0, endTitle.length(), 0);
 		}
-		PendingIntent endPendingIntent = PendingIntent.getBroadcast(this, 0, endIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+		PendingIntent endPendingIntent = VoIPPreNotificationService.notificationAction(this, endIntent);
 		Intent answerIntent = VoIPPreNotificationService.bindOwner(new Intent(this, VoIPActionsReceiver.class), this);
 		if (answerIntent == null) return;
 		answerIntent.setAction(getPackageName() + ".ANSWER_CALL");
@@ -6162,7 +6251,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			answerTitle = new SpannableString(answerTitle);
 			((SpannableString) answerTitle).setSpan(new ForegroundColorSpan(0xFF00AA00), 0, answerTitle.length(), 0);
 		}
-		PendingIntent answerPendingIntent = PendingIntent.getBroadcast(this, 0, answerIntent, PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
+		PendingIntent answerPendingIntent = VoIPPreNotificationService.notificationAction(this, answerIntent);
 		builder.setPriority(Notification.PRIORITY_MAX);
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
 			builder.setShowWhen(false);
@@ -6171,7 +6260,7 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			builder.setColor(0xff2ca5e0);
 			builder.setVibrate(new long[0]);
 			builder.setCategory(Notification.CATEGORY_CALL);
-			builder.setFullScreenIntent(PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_MUTABLE), true);
+			if (contentIntent != null) builder.setFullScreenIntent(contentIntent, true);
 			if (userOrChat instanceof TLRPC.User) {
 				TLRPC.User user = (TLRPC.User) userOrChat;
 				if (!TextUtils.isEmpty(user.phone)) {
@@ -6180,7 +6269,16 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			}
 		}
 		Notification incomingNotification;
-		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+		if (endPendingIntent == null || answerPendingIntent == null) {
+			if (contentIntent == null) {
+				stopSelf();
+				return;
+			}
+			builder.setContentText(name);
+			if (endPendingIntent != null) builder.addAction(R.drawable.ic_call_end_white_24dp, endTitle, endPendingIntent);
+			if (answerPendingIntent != null) builder.addAction(R.drawable.call, answerTitle, answerPendingIntent);
+			incomingNotification = builder.build();
+		} else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
 			Bitmap avatar = getRoundAvatarBitmap(this, currentAccount, userOrChat);
 			String personName = ContactsController.formatName(userOrChat);
 			if (TextUtils.isEmpty(personName)) {
@@ -6224,13 +6322,11 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 			incomingNotification = builder.getNotification();
 		}
 		if (!VoIPPreNotificationService.isServiceOwnerCurrent(this)) return;
-		foregroundStarted = true;
-		if (Build.VERSION.SDK_INT >= 33) {
-			startForeground(foregroundId = ID_INCOMING_CALL_NOTIFICATION, foregroundNotification = incomingNotification, lastForegroundType = getCurrentForegroundType());
+		if (publishForeground(ID_INCOMING_CALL_NOTIFICATION, incomingNotification, getCurrentForegroundType())) {
+			startRingtoneAndVibration();
 		} else {
-			startForeground(foregroundId = ID_INCOMING_CALL_NOTIFICATION, foregroundNotification = incomingNotification);
+			stopSelf();
 		}
-		startRingtoneAndVibration();
 	}
 
 	private boolean foregroundStarted;
@@ -6240,40 +6336,47 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	private boolean gotMediaProjection;
 
 	private int getCurrentForegroundType() {
-		return getCurrentForegroundType(this, gotMediaProjection);
-	}
-	private static int getCurrentForegroundType(ContextWrapper context, boolean gotMediaProjection) {
-		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-			return (
-				ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA |
-				ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE |
-				ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION |
-				ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-			);
-		}
-		int type = 0;
-		if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
-		}
-		if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+		int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+				type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+			}
+			if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+				type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+			}
 		}
 		if (gotMediaProjection) {
 			type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
 		}
-		type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
 		return type;
 	}
 
-	public void updateCurrentForegroundType() {
-		if (lastForegroundType != getCurrentForegroundType() && foregroundStarted) {
-			stopForeground(true);
-			if (Build.VERSION.SDK_INT >= 33) {
-				startForeground(foregroundId, foregroundNotification, lastForegroundType = getCurrentForegroundType());
+	private boolean publishForeground(int id, Notification notification, int type) {
+		try {
+			if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+				startForeground(id, notification, type);
 			} else {
-				startForeground(foregroundId, foregroundNotification);
+				startForeground(id, notification);
 			}
+		} catch (SecurityException | IllegalStateException denied) {
+			FileLog.e(denied);
+			return false;
 		}
+		foregroundStarted = true;
+		foregroundId = id;
+		foregroundNotification = notification;
+		lastForegroundType = type;
+		return true;
+	}
+
+	private boolean ensureForegroundType() {
+		if (!foregroundStarted) return Build.VERSION.SDK_INT < Build.VERSION_CODES.O;
+		int type = getCurrentForegroundType();
+		return type == lastForegroundType || publishForeground(foregroundId, foregroundNotification, type);
+	}
+
+	public void updateCurrentForegroundType() {
+		ensureForegroundType();
 	}
 
 	private void callFailed(String error) {
@@ -6576,10 +6679,8 @@ public class VoIPService extends Service implements SensorEventListener, AudioMa
 	}
 
 	public static boolean isAnyKindOfCallActive() {
-		if (VoIPService.getSharedInstance() != null) {
-			return VoIPService.getSharedInstance().getCallState() != VoIPService.STATE_WAITING_INCOMING;
-		}
-		return false;
+		VoIPService service = getSharedInstance();
+		return service != null && service.getCallState() != STATE_WAITING_INCOMING;
 	}
 
 	private boolean isFinished() {

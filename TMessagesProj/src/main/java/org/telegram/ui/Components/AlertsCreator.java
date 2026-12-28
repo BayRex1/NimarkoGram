@@ -92,6 +92,7 @@ import org.telegram.messenger.FileLog;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessageObject;
 import org.telegram.messenger.MessagesController;
+import org.telegram.messenger.ProfileUpdates;
 import org.telegram.messenger.MessagesStorage;
 import org.telegram.messenger.NotificationCenter;
 import org.telegram.messenger.NotificationsController;
@@ -941,6 +942,7 @@ public class AlertsCreator {
     }
 
     public static void createSimpleTextInputAlert(Context context, BaseFragment fragment, final String title, final String info, final String hint, final String name, int maxLength, String positiveButton, Theme.ResourcesProvider resourcesProvider, MessagesStorage.StringCallback whenDone) {
+        resourcesProvider = Theme.getWindowsProvider(resourcesProvider);
         final Activity activity = AndroidUtilities.findActivity(context);
         final View currentFocus = activity != null ? activity.getCurrentFocus() : null;
 
@@ -3316,6 +3318,19 @@ public class AlertsCreator {
         fragment.showDialog(dialog);
     }
 
+    private static void saveOwnProfile(int account, long peerId, TL_account.updateProfile req, int bulletin) {
+        if (peerId != UserConfig.getInstance(account).getClientUserId()) return;
+        ProfileUpdates.Change change = MessagesController.getInstance(account).profileUpdates().begin();
+        ConnectionsManager.getInstance(account).sendRequest(req, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+            if (!change.isCurrent()) return;
+            boolean ok = err == null && change.apply(req, res);
+            if (account != UserConfig.selectedAccount) return;
+            if (ok) NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, bulletin, peerId);
+            else if (err != null) BulletinFactory.showError(err);
+            else BulletinFactory.showError(getString(R.string.UnknownError));
+        }), ConnectionsManager.RequestFlagFailOnServerErrors);
+    }
+
     public static void createChangeBioAlert(String currentBio, long peerId, Context context, int currentAccount) {
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
         builder.setTitle(peerId > 0 ? LocaleController.getString(R.string.UserBio) : LocaleController.getString(R.string.DescriptionPlaceholder));
@@ -3406,17 +3421,12 @@ public class AlertsCreator {
                         dialogInterface.dismiss();
                         return;
                     }
-                    userFull.about = newName;
-                    NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.userInfoDidLoad, peerId, userFull);
                 }
 
                 final TL_account.updateProfile req = new TL_account.updateProfile();
                 req.about = newName;
                 req.flags |= 4;
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_BIO_CHANGED, peerId);
-                ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
-
-                }, ConnectionsManager.RequestFlagFailOnServerErrors);
+                saveOwnProfile(currentAccount, peerId, req, Bulletin.TYPE_BIO_CHANGED);
             } else {
                 TLRPC.ChatFull chatFull = MessagesController.getInstance(currentAccount).getChatFull(-peerId);
                 final String newAbout = editTextView.getText().toString();
@@ -3447,7 +3457,7 @@ public class AlertsCreator {
 
         AlertDialog dialog = builder.create();
         editTextView.setOnEditorActionListener((textView, i, keyEvent) -> {
-            if ((i == EditorInfo.IME_ACTION_DONE || (peerId > 0 && keyEvent.getKeyCode() == KeyEvent.KEYCODE_ENTER)) && dialog.isShowing()) {
+            if ((i == EditorInfo.IME_ACTION_DONE || (peerId > 0 && keyEvent != null && keyEvent.getKeyCode() == KeyEvent.KEYCODE_ENTER)) && dialog.isShowing()) {
                 onDoneListener.onClick(dialog, 0);
                 return true;
             }
@@ -3465,10 +3475,16 @@ public class AlertsCreator {
         String currentLastName = null;
         if (DialogObject.isUserDialog(peerId)) {
             TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(peerId);
+            if (user == null) {
+                return;
+            }
             currentName = user.first_name;
             currentLastName = user.last_name;
         } else {
             TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-peerId);
+            if (chat == null) {
+                return;
+            }
             currentName = chat.title;
         }
         AlertDialog.Builder builder = new AlertDialog.Builder(context);
@@ -3530,6 +3546,10 @@ public class AlertsCreator {
             }
             if (peerId > 0) {
                 TLRPC.User currentUser = MessagesController.getInstance(currentAccount).getUser(peerId);
+                if (currentUser == null) {
+                    dialogInterface.dismiss();
+                    return;
+                }
 
                 String newFirst = firstNameEditTextView.getText().toString();
                 String newLast = finalLastNameEditTextView.getText().toString();
@@ -3547,24 +3567,13 @@ public class AlertsCreator {
                 }
                 TL_account.updateProfile req = new TL_account.updateProfile();
                 req.flags = 3;
-                currentUser.first_name = req.first_name = newFirst;
-                currentUser.last_name = req.last_name = newLast;
-                TLRPC.User user = MessagesController.getInstance(currentAccount).getUser(UserConfig.getInstance(currentAccount).getClientUserId());
-                if (user != null) {
-                    user.first_name = req.first_name;
-                    user.last_name = req.last_name;
-                }
-                UserConfig.getInstance(currentAccount).saveConfig(true);
-                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.mainUserInfoChanged);
-                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_NAME);
-                ConnectionsManager.getInstance(currentAccount).sendRequest(req, (response, error) -> {
-
-                });
-                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_NAME_CHANGED, peerId);
+                req.first_name = newFirst;
+                req.last_name = newLast;
+                saveOwnProfile(currentAccount, peerId, req, Bulletin.TYPE_NAME_CHANGED);
             } else {
                 TLRPC.Chat chat = MessagesController.getInstance(currentAccount).getChat(-peerId);
                 String newFirst = firstNameEditTextView.getText().toString();
-                if (chat.title != null && chat.title.equals(newFirst)) {
+                if (chat == null || TextUtils.equals(chat.title, newFirst)) {
                     dialogInterface.dismiss();
                     return;
                 }
@@ -3588,7 +3597,7 @@ public class AlertsCreator {
         dialog.setTextColor(Theme.getColor(Theme.key_voipgroup_actionBarItems));
 
         TextView.OnEditorActionListener actionListener = (textView, i, keyEvent) -> {
-            if ((i == EditorInfo.IME_ACTION_DONE || keyEvent.getKeyCode() == KeyEvent.KEYCODE_ENTER) && dialog.isShowing()) {
+            if ((i == EditorInfo.IME_ACTION_DONE || (keyEvent != null && keyEvent.getKeyCode() == KeyEvent.KEYCODE_ENTER)) && dialog.isShowing()) {
                 onDoneListener.onClick(dialog, 0);
                 return true;
             }
@@ -7698,7 +7707,6 @@ public class AlertsCreator {
         void didPressedNewCard();
     }
 
-    /** NimarkoGram: re-entrancy guard for the biometric-before-delete prompt. */
     private static boolean nmDeleteAlertBypassBiometric = false;
 
     public static void createDeleteMessagesAlert(BaseFragment fragment, TLRPC.User user, TLRPC.Chat chat, TLRPC.EncryptedChat encryptedChat, TLRPC.ChatFull chatInfo, long mergeDialogId, MessageObject selectedMessage, SparseArray<MessageObject>[] selectedMessages, MessageObject.GroupedMessages selectedGroup, int topicId, int mode, TLRPC.ChannelParticipant[] channelParticipants, Runnable onDelete, Runnable hideDim, Theme.ResourcesProvider resourcesProvider) {
@@ -7712,9 +7720,6 @@ public class AlertsCreator {
         if (activity == null) {
             return;
         }
-        // NimarkoGram: require authentication before showing the delete dialog.
-        // The centralized gate fails closed if no configured authenticator or
-        // usable Activity exists, or if constructing/showing the prompt throws.
         if (!nmDeleteAlertBypassBiometric
                 && app.nimarkogram.messenger.AppConfig.askPasscodeBeforeDelete) {
             app.nimarkogram.messenger.utils.BiometricAccessGuard.runOrAskBeforeDestructive(activity, fragment.getCurrentAccount(), () -> {
@@ -7890,7 +7895,6 @@ public class AlertsCreator {
             }
         }
 
-        // saved preference so they don't have to re-check it each time.
         final boolean[] deleteForAll = {app.nimarkogram.messenger.AppConfig.deleteForAll};
         boolean canRevokeInbox = user != null && MessagesController.getInstance(currentAccount).canRevokePmInbox;
         int revokeTimeLimit;
@@ -8034,7 +8038,6 @@ public class AlertsCreator {
                     cell.setText(LocaleController.getString(R.string.DeleteMessagesOption), "", false, false);
                 }
                 cell.setPadding(LocaleController.isRTL ? dp(16) : dp(8), 0, LocaleController.isRTL ? dp(8) : dp(16), 0);
-                // NimarkoGram: optionally pre-check the "delete for all" box.
                 if (app.nimarkogram.messenger.AppConfig.deleteForAll) {
                     deleteForAll[0] = true;
                     cell.setChecked(true, false);
@@ -8090,7 +8093,6 @@ public class AlertsCreator {
                 FrameLayout frameLayout = new FrameLayout(activity);
                 CheckBoxCell cell = new CheckBoxCell(activity, 1, resourcesProvider);
                 cell.setBackgroundDrawable(Theme.getSelectorDrawable(false));
-                // has opted into "delete for all" by default.
                 if (canDeleteInbox) {
                     cell.setText(LocaleController.formatString("DeleteMessagesOptionAlso", R.string.DeleteMessagesOptionAlso, UserObject.getFirstName(user)), "", app.nimarkogram.messenger.AppConfig.deleteForAll, false);
                 } else if (chat != null && (hasNotOut || myMessagesCount == count)) {
@@ -8099,7 +8101,6 @@ public class AlertsCreator {
                     cell.setText(LocaleController.getString(R.string.DeleteMessagesOption), "", false, false);
                 }
                 cell.setPadding(LocaleController.isRTL ? dp(16) : dp(8), 0, LocaleController.isRTL ? dp(8) : dp(16), 0);
-                // NimarkoGram: optionally pre-check the "delete for all" box.
                 if (app.nimarkogram.messenger.AppConfig.deleteForAll) {
                     deleteForAll[0] = true;
                     cell.setChecked(true, false);

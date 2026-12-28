@@ -174,8 +174,15 @@ public final class WlAccess {
         return "null".equals(version) ? "" : version;
     }
 
-    private static Subscription parseSubscription(JSONObject state, long now) {
+    private static Subscription parseSubscription(JSONObject state, long now, long owner) {
         String status = state.optString("status", "payment_required");
+        if (Boolean.TRUE.equals(state.opt("maintenance")) && !"blocked".equals(status)) {
+            Object uid = state.opt("uid");
+            boolean matches = "maintenance".equals(status) && owner > 0
+                    && (uid instanceof Long || uid instanceof Integer) && ((Number) uid).longValue() == owner
+                    && state.isNull("expires_at") && !state.has("token") && !state.has("expires");
+            return new Subscription(matches ? "maintenance" : "error", 0, -1, "");
+        }
         long paidExpires = state.optLong("expires_at", 0);
         if ("approved".equals(status) && paidExpires <= now) status = "expired";
         if (!"approved".equals(status) && !"payment_required".equals(status)
@@ -445,9 +452,9 @@ public final class WlAccess {
     }
     public static void setEnabled(boolean value) {
         synchronized (LOCK) {
-        if (value && cached() == null) return;
-        if (enabled() == value) return;
-        prefs().edit().putBoolean("enabled", value).apply();
+            if (value && cached() == null) return;
+            if (enabled() == value) return;
+            prefs().edit().putBoolean("enabled", value).apply();
         }
         WsBypassController controller = WsBypassController.getInstance();
         controller.stop();
@@ -947,7 +954,7 @@ public final class WlAccess {
     private static String recovered(int account, long owner, long epoch, DeviceBinding binding,
                                     JSONObject result, Callback callback) throws Exception {
         long now = WlRecoveryProof.serverTime(result);
-        Subscription subscription = parseSubscription(result, now);
+        Subscription subscription = parseSubscription(result, now, owner);
         if ("error".equals(subscription.status)) throw new IOException("invalid_recovery_response");
         synchronized (LOCK) {
             requireBinding(account, owner, epoch, binding);
@@ -1015,7 +1022,7 @@ public final class WlAccess {
         if (!current(account, owner, epoch)) throw new IOException("account_changed");
         if (existing != null) requireBinding(account, owner, epoch, existing);
         long now = state.has("server_time") ? WlRecoveryProof.serverTime(state) : currentTime(account);
-        Subscription subscription = parseSubscription(state, now);
+        Subscription subscription = parseSubscription(state, now, owner);
         String status = subscription.status;
         long paidExpires = subscription.expiresAt;
         if ("error".equals(status)) return status;
@@ -1354,7 +1361,11 @@ public final class WlAccess {
         Request.Builder builder = new Request.Builder().url(ORIGIN + path);
         if (auth != null) builder.header("X-Auth-Token", auth);
         if (method.equals("POST")) builder.post(RequestBody.create(JSON, body == null ? EMPTY : body));
-        okhttp3.Call call = httpClient().newCall(builder.build());
+        return executeRequest(builder.build());
+    }
+
+    private static JSONObject executeRequest(Request request) throws Exception {
+        okhttp3.Call call = httpClient().newCall(request);
         call.timeout().timeout(remainingRequestMillis(), TimeUnit.MILLISECONDS);
         try (Response response = call.execute()) {
             if (response.handshake() == null) throw new IOException("untrusted_response");

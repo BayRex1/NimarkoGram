@@ -7,16 +7,6 @@
  * Modifications Copyright (C) 2026 Ettacent.
  */
 
-/* Modifications Copyright (C) 2026 Ettacent */
-
-/*
- * This is the source code of Telegram for Android v. 5.x.x.
- * It is licensed under GNU GPL v. 2 or later.
- * You should have received a copy of the license in this archive (see LICENSE).
- *
- * Copyright Nikolai Kudashov, 2013-2018.
- */
-
 package org.telegram.ui.Adapters;
 
 import android.util.Pair;
@@ -131,19 +121,34 @@ public class SearchAdapterHelper {
     public void queryServerSearch(String query, boolean allowUsername, boolean allowChats, boolean allowBots, boolean allowSelf, boolean canAddGroupsOnly, long channelId, boolean phoneNumbers, int type, int searchId, long exceptDialogId) {
         queryServerSearch(query, allowUsername, allowChats, allowBots, allowSelf, canAddGroupsOnly, channelId, phoneNumbers, type, searchId, exceptDialogId, null);
     }
-    public void queryServerSearch(String query, boolean allowUsername, boolean allowChats, boolean allowBots, boolean allowSelf, boolean canAddGroupsOnly, long channelId, boolean phoneNumbers, int type, int searchId, long exceptDialogId, Runnable onEnd) {
+
+    private void cancelPendingSearches() {
         for (int reqId : pendingRequestIds) {
             ConnectionsManager.getInstance(currentAccount).cancelRequest(reqId, true);
         }
         pendingRequestIds.clear();
+    }
+
+    void resetSearch() {
+        cancelPendingSearches();
+        clearQueryResults();
+        lastFoundUsername = null;
+        lastFoundChannel = null;
+        mergeResults(null, null);
+    }
+
+    private void clearQueryResults() {
+        clear();
+        groupSearch.clear();
+        groupSearchMap.clear();
+        phonesSearch.clear();
+        phoneSearchMap.clear();
+    }
+
+    public void queryServerSearch(String query, boolean allowUsername, boolean allowChats, boolean allowBots, boolean allowSelf, boolean canAddGroupsOnly, long channelId, boolean phoneNumbers, int type, int searchId, long exceptDialogId, Runnable onEnd) {
+        cancelPendingSearches();
         if (query == null) {
-            groupSearch.clear();
-            groupSearchMap.clear();
-            globalSearch.clear();
-            globalSearchMap.clear();
-            localServerSearch.clear();
-            phonesSearch.clear();
-            phoneSearchMap.clear();
+            clearQueryResults();
             delegate.onDataSetChanged(searchId);
             return;
         }

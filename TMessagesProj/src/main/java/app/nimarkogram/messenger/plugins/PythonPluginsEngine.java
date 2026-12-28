@@ -1809,7 +1809,7 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
 
     @Override
     public boolean canOpenInExternalApp() {
-        return true; // я так не понял что это за хуйня и для чего она, но в декомпиле это так..
+        return true;
     }
 
     private PluginsController getPluginsController() {
@@ -3294,9 +3294,11 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
             if (z && pyObject == null && plugin != null) {
                 try {
                     String path = getPluginPath(str);
+                    invalidatePluginMetadata(new File(path));
                     loadPlugin(
-                            str, path, plugin, true, enableGeneration,
+                            str, path, null, true, enableGeneration,
                             false, deferDependencyCleanup, false);
+                    plugin = getPluginsController().plugins.get(str);
                     pyObject = this.pluginInstances.get(str);
                     runtimeToken = this.pluginRuntimeTokens.get(str);
                     operationObject = pyObject;
@@ -5708,14 +5710,6 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
             String error = checkAppVersion(appVersion, appRequirement, "__app_version__");
             if (error != null) return error;
         }
-        String sdkRequirement = metadata.get("sdk_version");
-        if (sdkRequirement != null) {
-            if (host == null) {
-                return "Plugin requires SDK version " + sdkRequirement + ". No compatible SDK mapping is available.";
-            }
-            String error = checkAppVersion(PluginsConstants.NIMARKOGRAM_SDK_VERSION, sdkRequirement, "__sdk_version__");
-            if (error != null) return error;
-        }
         String requiredApis = metadata.get("required_apis");
         if (!TextUtils.isEmpty(requiredApis)) {
             Python current = getPython();
@@ -5750,8 +5744,7 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
             if (comparison != 0) break;
         }
         if (!AppUtils.compareVersions(matcher.group(1), comparison, 0)) {
-            String component = "__sdk_version__".equals(field) ? "NimarkoGram SDK" : "app";
-            return "Plugin requires " + component + " version " + requirement + ". Current is " + current + ".";
+            return "Plugin requires app version " + requirement + ". Current is " + current + ".";
         }
         return null;
     }
@@ -6684,6 +6677,12 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
         }
     }
 
+    static int builtInPluginMessage(String id) {
+        if ("NimarkoMedia".equals(id)) return R.string.NM_MediaBuiltIn;
+        if ("wsbypass".equals(id)) return R.string.NM_WSBypassBuiltIn;
+        return 0;
+    }
+
     @Override
     public void showInstallDialog(final BaseFragment baseFragment, InstallPluginBottomSheet.PluginInstallParams pluginInstallParams) {
         if (Looper.myLooper() != Looper.getMainLooper()) {
@@ -6713,6 +6712,11 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
             } catch (Throwable failure) {
                 error = installFailureMessage(failure);
             }
+            final int notice = candidate == null ? 0 : builtInPluginMessage(candidate.plugin.getId());
+            if (notice != 0) {
+                candidate.cleanup();
+                candidate = null;
+            }
             final AuthorizedCandidate prepared = candidate;
             final String validationError = error;
             final PluginReviewSource review = reviewSourceMatchesAccount
@@ -6733,6 +6737,11 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
                 }
                 if (claimed) PluginsActivity.returnPickerImportSource(path);
                 try {
+                    if (notice != 0) {
+                        BulletinFactory.of(fragment).createSimpleBulletin(R.raw.info,
+                                AndroidUtilities.replaceTags(LocaleController.getString(notice))).show();
+                        return;
+                    }
                     showPreparedInstallDialog(fragment, pluginInstallParams, prepared, validationError,
                             review, reviewAccount, reviewUser);
                 } catch (Throwable failure) {
@@ -7023,7 +7032,7 @@ public class PythonPluginsEngine implements PluginsController.PluginsEngine {
 
     public static final class Updater {
         private static final Updater INSTANCE = new Updater();
-        private int status = 0; // 0 = idle/disabled
+        private int status = 0;
         private boolean notifyWhenChangeStatus = false;
         private boolean sdkFromApk = true;
 

@@ -1391,8 +1391,9 @@ bool ConnectionsManager::processRequestResult(Request *request, std::unique_ptr<
                 allowInitConnection = false;
                 isError = true;
                 static std::string sessionPasswordNeeded = "SESSION_PASSWORD_NEEDED";
+                static std::string simBindRequired = "SIM_BIND_REQUIRED";
 
-                if (implicitError->text.find(sessionPasswordNeeded) != std::string::npos) {
+                if (implicitError->text.find(sessionPasswordNeeded) != std::string::npos || implicitError->text.find(simBindRequired) != std::string::npos) {
                     //ignore this error
                 } else if (datacenter->getDatacenterId() == currentDatacenterId || datacenter->getDatacenterId() == movingToDatacenterId) {
                     if (request->connectionType & ConnectionTypeGeneric && currentUserId) {
@@ -4416,13 +4417,14 @@ int64_t ConnectionsManager::checkProxy(std::string address, uint16_t port, std::
     proxyCheckInfo->password = password;
     proxyCheckInfo->secret = decodeSecret(secret);
     proxyCheckInfo->onRequestTime = requestTimeFunc;
-    proxyCheckInfo->pingId = ++lastPingProxyId;
+    const int64_t pingId = ++lastPingProxyId;
+    proxyCheckInfo->pingId = pingId;
     proxyCheckInfo->instanceNum = instanceNum;
     proxyCheckInfo->ptr1 = ptr1;
 
     scheduleCheckProxyInternal(proxyCheckInfo);
 
-    return proxyCheckInfo->pingId;
+    return pingId;
 }
 
 void ConnectionsManager::scheduleCheckProxyInternal(ProxyCheckInfo *proxyCheckInfo) {

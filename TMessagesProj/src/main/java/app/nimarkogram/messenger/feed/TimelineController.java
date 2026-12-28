@@ -30,6 +30,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -591,12 +592,14 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         }
         MessagesController controller = MessagesController.getInstance(currentAccount);
         TLRPC.Dialog dialog = controller.dialogs_dict.get(dialogId);
-        return PostAdmission.channel(currentAccount, controller.getChat(-dialogId), dialog != null && dialog.folder_id == 1);
+        return (dialog != null || !app.nimarkogram.messenger.AppConfig.askBiometricsToOpenArchive)
+                && PostAdmission.channel(currentAccount, controller.getChat(-dialogId), dialog != null && dialog.folder_id == 1);
     }
 
     static boolean isEligibleChannel(TLRPC.Chat chat) {
         return chat != null && !chat.min && chat.id > 0 && !chat.restricted && chat.access_hash != 0 && chat.broadcast && !chat.monoforum
-                && !chat.noforwards && ChatObject.isPublic(chat) && ChatObject.isChannelAndNotMegaGroup(chat) && !ChatObject.isCommunity(chat) && !ChatObject.isNotInChat(chat);
+                && !chat.noforwards && ChatObject.isChannelAndNotMegaGroup(chat) && !ChatObject.isCommunity(chat)
+                && !chat.left && !ChatObject.isKickedFromChat(chat);
     }
 
     public boolean consumeInitialUnreadScroll() {
@@ -1144,7 +1147,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 if (page != null && !truncated && !page.messages.isEmpty()) {
                     MessagesController messagesController = MessagesController.getInstance(currentAccount);
                     messagesController.putUsers(page.users, true);
-                    messagesController.putChats(page.chats, true);
+                    FeedData.putCachedChats(messagesController, page.chats);
                     if (editedExpansion && page.messages.size() > ChannelHistoryLoader.PAGE_SIZE) {
                         preparePageRows(editorRead, page.messages, page.users, page.chats,
                                 () -> isEnumerationCurrent(enumeration, config, expectedConfigGeneration, expectedCacheEpoch),
@@ -1372,7 +1375,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 }
 
                 messagesController.putUsers(page.users, true);
-                messagesController.putChats(page.chats, true);
+                FeedData.putCachedChats(messagesController, page.chats);
                 if (!page.messages.isEmpty()) {
                     preparePagingRows(firstPage ? null : store, olderRead, page.messages, page.users, page.chats,
                             () -> !olderPagingBoundsDirty && isEnumerationCurrent(enumeration, config, expectedConfigGeneration, expectedCacheEpoch),
@@ -1391,7 +1394,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
             if (!config.isIncluded(channel.dialogId)) return false;
         }
         ArrayList<MessageObject> rows = ready.rows();
-        if (!preparedRowsAreCurrent(rows, Collections.emptyMap(), null)) return false;
+        if (!preparedRowsAreCurrent(rows, ready.access(), null)) return false;
         rows.removeIf(row -> !PostAdmission.visible(row));
         if (rows.isEmpty()) return false;
         applyEnumeration(ready.channels());
@@ -1540,7 +1543,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         if (enumeration.failed) {
             return;
         }
-        MessagesController.getInstance(currentAccount).putChats(enumeration.channels, true);
+        FeedData.putCachedChats(MessagesController.getInstance(currentAccount), enumeration.channels);
         hasChannels = enumeration.hasChannels;
         hasIncludedChannels = !enumeration.included.isEmpty();
         cachedIncludedChannelCount = enumeration.included.size();
@@ -1716,7 +1719,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 }
                 MessagesController messagesController = MessagesController.getInstance(currentAccount);
                 messagesController.putUsers(users, true);
-                messagesController.putChats(chats, true);
+                FeedData.putCachedChats(messagesController, chats);
                 preparePagingRows(store, read, messages, users, chats, valid, retry,
                         rows -> finishNewerPage(page, includeCoverage ? coverage : null, rows, guid, loadIndex));
             });
@@ -1784,6 +1787,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
     }
 
     void prepareStartupRows(ChannelHistoryLoader.ChannelEnumeration channels, ChannelHistoryLoader.OlderPage page,
+                            Map<Long, NativeFeedSources.AccessStamp> access,
                             BooleanSupplier validPage, Runnable discard, Consumer<ArrayList<MessageObject>> publish) {
         MessagesController controller = MessagesController.getInstance(currentAccount);
         Set<Long> scope = new HashSet<>();
@@ -1795,20 +1799,20 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 return;
             }
             boolean archived = dialog != null && dialog.folder_id == 1;
-            if (!PostAdmission.channel(currentAccount, known == null || known.min ? chat : known, archived)) {
+            if (!FeedData.eligible(controller, currentAccount, known == null || known.min ? chat : known, archived)) {
                 discard.run();
                 return;
             }
             if (known == null || known.min) controller.putChat(chat, true);
             scope.add(-chat.id);
         }
-        preparePageRows(null, scope, page.messages, page.users, page.chats, validPage, discard, publish);
+        preparePageRows(null, scope, access, page.messages, page.users, page.chats, validPage, discard, publish);
     }
 
     private void preparePageRows(PageRevision revision, ArrayList<TLRPC.Message> messages,
                                  ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats,
                                  BooleanSupplier validPage, Runnable retry, Consumer<ArrayList<MessageObject>> publish) {
-        preparePageRows(revision, null, messages, users, chats, validPage, retry, publish);
+        preparePageRows(revision, null, new HashMap<>(), messages, users, chats, validPage, retry, publish);
     }
 
     private void preparePagingRows(TimelineStore timeline, PageRevision revision, ArrayList<TLRPC.Message> messages,
@@ -1835,7 +1839,8 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         return row != null && row.getRealId() == message.id;
     }
 
-    private void preparePageRows(PageRevision revision, Set<Long> startupScope, ArrayList<TLRPC.Message> messages,
+    private void preparePageRows(PageRevision revision, Set<Long> startupScope, Map<Long, NativeFeedSources.AccessStamp> access,
+                                 ArrayList<TLRPC.Message> messages,
                                  ArrayList<TLRPC.User> users, ArrayList<TLRPC.Chat> chats,
                                  BooleanSupplier validPage, Runnable retry, Consumer<ArrayList<MessageObject>> publish) {
         if (!canPreparePage(revision)) return;
@@ -1843,7 +1848,6 @@ public class TimelineController implements NotificationCenter.NotificationCenter
             retry.run();
             return;
         }
-        HashMap<Long, NativeFeedSources.AccessStamp> access = new HashMap<>();
         ArrayList<TLRPC.Message> admitted = new ArrayList<>(messages.size());
         for (TLRPC.Message message : messages) {
             long did = message.dialog_id;
@@ -1997,7 +2001,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 }
                 applyEnumeration(enumeration);
                 if (!enumeration.failed) {
-                    MessagesController.getInstance(currentAccount).putChats(enumeration.channels, true);
+                    FeedData.putCachedChats(MessagesController.getInstance(currentAccount), enumeration.channels);
                 }
                 if (callback != null) {
                     callback.onChannels(enumeration.channels, enumeration.included.size(), enumeration.failed, enumeration.config);
@@ -2358,7 +2362,7 @@ public class TimelineController implements NotificationCenter.NotificationCenter
                 && channelId > 0 && args[1] instanceof Integer reason && reason >= 0 && reason <= 2) {
             if (args.length > 2 && args[2] instanceof NativeFeedSources.AccessStamp stamp
                     && !NativeFeedSources.accessStamp(currentAccount, -channelId).equals(stamp)) return;
-            denyChannelAccess(channelId);
+            denyChannelAccess(channelId, false, NativeFeedSources.selectedContains(currentAccount, channelId), false);
         } else if (id == NotificationCenter.didUpdateMessagesViews && args.length >= 4 && args[3] instanceof Boolean adding) {
             applyNativeViews((LongSparseArray<SparseIntArray>) args[0], (LongSparseArray<SparseIntArray>) args[1],
                     (LongSparseArray<SparseArray<TLRPC.MessageReplies>>) args[2], adding);
@@ -2410,11 +2414,80 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         }
     }
 
-    private void denyChannelAccess(long channelId) {
+    public static void onChannelAccessLost(int account, long channelId, NativeFeedSources.AccessStamp stamp) {
+        updateChannelAccess(account, channelId, stamp, false, false);
+    }
+
+    public static void onChannelMembershipEnded(int account, long channelId, NativeFeedSources.AccessStamp stamp) {
+        updateChannelAccess(account, channelId, stamp, true, true);
+    }
+
+    public static void onChannelMembershipUnavailable(int account, long channelId, NativeFeedSources.AccessStamp stamp) {
+        updateChannelAccess(account, channelId, stamp, false, true);
+    }
+
+    private static void updateChannelAccess(int account, long channelId, NativeFeedSources.AccessStamp stamp, boolean left, boolean membershipOnly) {
+        long dialog = -channelId;
+        if (channelId <= 0 || stamp == null) return;
+        NativeFeedSources.AccessStamp now = NativeFeedSources.accessStamp(account, dialog);
+        if (!now.equals(stamp) && (left || membershipOnly
+                || !NativeFeedSources.acceptsReadDenial(account, dialog, stamp))) return;
+        boolean selectedSource = NativeFeedSources.selectedContains(account, channelId);
+        boolean removed = left && FeedStore.removeChannel(UserConfig.getInstance(account), stamp, channelId);
+        TimelineController feed = peekInstance(account);
+        if (feed != null && TimelineSourceConfig.getInstance(account).currentSession()) {
+            feed.denyChannelAccess(channelId, removed, selectedSource, membershipOnly);
+        } else if (removed || NativeFeedSources.configured(account, dialog) || hasCatalogCandidate(account, channelId)) {
+            NativeFeedSources.denyServerAccess(account, dialog, membershipOnly);
+        }
+        if (left) {
+            FeedEditorActivity.onChannelRemoved(account, channelId);
+            NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.feedChannelAccessChanged);
+        }
+    }
+
+    private static boolean hasCatalogCandidate(int account, long channelId) {
+        TLRPC.Chat chat = MessagesController.getInstance(account).getChat(channelId);
+        return (chat == null && FeedEditorActivity.hasDraftChannel(account, channelId))
+                || (chat != null && chat.broadcast && ChatObject.isChannelAndNotMegaGroup(chat));
+    }
+
+    public static void onChannelInfoReceived(int account, long channelId, List<TLRPC.Chat> chats,
+                                              NativeFeedSources.AccessStamp stamp) {
+        long dialog = -channelId;
+        if (stamp == null) return;
+        for (TLRPC.Chat chat : chats) {
+            if (chat.id != channelId) continue;
+            if (chat instanceof TLRPC.TL_channel && !chat.min && (chat.left || chat.kicked)) {
+                updateChannelAccess(account, channelId, stamp, true, !ChatObject.isKickedFromChat(chat));
+                return;
+            }
+            if (chat.left || ChatObject.isKickedFromChat(chat)) {
+                updateChannelAccess(account, channelId, stamp, false, !ChatObject.isKickedFromChat(chat));
+                return;
+            }
+            if (!(chat instanceof TLRPC.TL_channel) || chat.min || !chat.broadcast || chat.megagroup
+                    || chat.monoforum || chat.restricted || chat.access_hash == 0 || ChatObject.isCommunity(chat)
+                    || !NativeFeedSources.isServerDenied(account, dialog)) return;
+            TimelineController feed = peekInstance(account);
+            if (feed != null) {
+                feed.onScopedChannelRecovered(dialog, stamp);
+            } else if (NativeFeedSources.restoreServerAccess(account, dialog, stamp)) {
+                NotificationCenter.getInstance(account).postNotificationName(NotificationCenter.feedNeedReload, false);
+            }
+            return;
+        }
+    }
+
+    private void denyChannelAccess(long channelId, boolean removed, boolean selectedSource, boolean membershipOnly) {
         long dialog = -channelId;
         TimelineSourceConfig config = TimelineSourceConfig.getInstance(currentAccount);
-        if (!config.isShownInFeed(dialog) && !store.hasMessagesForDialog(dialog)) return;
-        if (!NativeFeedSources.denyServerAccess(currentAccount, dialog)) return;
+        boolean affected = selectedSource || config.isShownInFeed(dialog) || store.hasMessagesForDialog(dialog);
+        if (!affected && !removed && !NativeFeedSources.configured(currentAccount, dialog)) {
+            if (hasCatalogCandidate(currentAccount, channelId)) NativeFeedSources.denyServerAccess(currentAccount, dialog, membershipOnly);
+            return;
+        }
+        if (!NativeFeedSources.denyServerAccess(currentAccount, dialog, membershipOnly) && !removed) return;
         for (SearchWindowLoad request : new ArrayList<>(searchLoads.values())) {
             if (request.dialog == dialog) cancelSearchWindowLoad(request.ownerGuid);
         }
@@ -2425,13 +2498,17 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         for (Timeline timeline : timelines.values()) if (timeline != activeTimeline) timeline.appliedConfig = null;
         publishDeletion(dialog, java.util.Set.of(), Integer.MAX_VALUE);
         notifyCategoriesChanged();
-        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.feedNeedReload, false);
+        NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.feedNeedReload, affected && store.isEmpty());
     }
 
     public void onScopedChannelFailure(long dialog, TLRPC.TL_error error, NativeFeedSources.AccessStamp access) {
-        if (dialog >= 0 || error == null || !NativeFeedSources.accessStamp(currentAccount, dialog).equals(access)) return;
+        onScopedChannelFailure(currentAccount, dialog, error, access);
+    }
+
+    public static void onScopedChannelFailure(int account, long dialog, TLRPC.TL_error error, NativeFeedSources.AccessStamp access) {
+        if (dialog >= 0 || error == null || access == null) return;
         if ("CHANNEL_PRIVATE".equals(error.text) || "CHANNEL_PUBLIC_GROUP_NA".equals(error.text)
-                || "USER_BANNED_IN_CHANNEL".equals(error.text)) denyChannelAccess(-dialog);
+                || "USER_BANNED_IN_CHANNEL".equals(error.text)) onChannelAccessLost(account, -dialog, access);
     }
 
     public void onScopedChannelRecovered(long dialog, NativeFeedSources.AccessStamp access) {
@@ -2443,6 +2520,8 @@ public class TimelineController implements NotificationCenter.NotificationCenter
         if (isUiActive()) {
             reconcileChannelSet(needsReload -> NotificationCenter.getInstance(currentAccount).postNotificationName(
                     NotificationCenter.feedNeedReload, needsReload));
+        } else {
+            NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.feedNeedReload, false);
         }
     }
 

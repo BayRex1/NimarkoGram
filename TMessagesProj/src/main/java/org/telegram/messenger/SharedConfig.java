@@ -217,6 +217,7 @@ public class SharedConfig {
     public static byte[] pushAuthKey;
     public static byte[] pushAuthKeyId;
     public static boolean forceForumTabs;
+    public static boolean profileNewDesign = false;
     public static boolean frameMetricsEnabled;
 
     public static String directShareHash;
@@ -257,7 +258,6 @@ public class SharedConfig {
     public static boolean disableVoiceAudioEffects;
     public static boolean forceDisableTabletMode;
     public static boolean updateStickersOrderOnSend = true;
-    public static boolean useNewBlur;
     public static boolean useSurfaceInStories;
     public static boolean photoViewerBlur = true;
     public static boolean payByInvoice;
@@ -381,6 +381,7 @@ public class SharedConfig {
         @Deprecated public String password;
         @Deprecated public String secret;
         private ProxySettings syncedSettings;
+        private Object checkToken;
         public long ping;
         public boolean checking;
         public boolean available;
@@ -399,6 +400,7 @@ public class SharedConfig {
 
         public synchronized void setSettings(@NonNull ProxySettings value) {
             settings = Objects.requireNonNull(value);
+            if (syncedSettings != null && !syncedSettings.equals(value)) resetCheck();
             syncedSettings = value;
             address = value.getAddress();
             port = value.getPort();
@@ -421,6 +423,36 @@ public class SharedConfig {
                         .setUser(username).setPassword(password).setSecret(secret).build());
             }
             return settings;
+        }
+
+        private synchronized void resetCheck() {
+            checkToken = null;
+            checking = false;
+            available = false;
+            availableCheckTime = 0;
+            ping = 0;
+        }
+
+        public synchronized Object beginCheck(ProxySettings expected) {
+            if (!getSettings().equals(expected) || checking || !expected.isValid()) return null;
+            checking = true;
+            checkToken = new Object();
+            return checkToken;
+        }
+
+        public synchronized boolean matchesCheck(Object token) {
+            if (token == null) return false;
+            getSettings();
+            return checkToken == token;
+        }
+
+        public synchronized boolean finishCheck(Object token, long time) {
+            if (!matchesCheck(token) || !checking) return false;
+            checking = false;
+            availableCheckTime = SystemClock.elapsedRealtime();
+            available = time >= 0;
+            ping = available ? time : 0;
+            return true;
         }
 
         public String getLink() {
@@ -680,6 +712,7 @@ public class SharedConfig {
                     || app.nimarkogram.messenger.AppConfig.systemEmoji;
             useSystemBoldFont = preferences.getBoolean("useSystemBoldFont", false);
             forceForumTabs = preferences.getBoolean("forceForumTabs", false);
+            profileNewDesign = preferences.getBoolean("profileNewDesign", false);
             frameMetricsEnabled = preferences.getBoolean("frameMetricsEnabled", false);
             if (useSystemBoldFont) {
                 AndroidUtilities.mediumTypeface = null;
@@ -737,7 +770,6 @@ public class SharedConfig {
             isFloatingDebugActive = preferences.getBoolean("floatingDebugActive", false);
             updateStickersOrderOnSend = preferences.getBoolean("updateStickersOrderOnSend", true);
             dayNightWallpaperSwitchHint = preferences.getInt("dayNightWallpaperSwitchHint", 0);
-            useNewBlur = preferences.getBoolean("useNewBlur", true);
             useSurfaceInStories = preferences.getBoolean("useSurfaceInStories", Build.VERSION.SDK_INT >= 30);
             payByInvoice = preferences.getBoolean("payByInvoice", false);
             photoViewerBlur = preferences.getBoolean("photoViewerBlur", true);
@@ -1203,6 +1235,12 @@ public class SharedConfig {
         editor.apply();
     }
 
+    public static void toggleProfileNewDesign() {
+        profileNewDesign = !profileNewDesign;
+        MessagesController.getGlobalMainSettings().edit().putBoolean("profileNewDesign", profileNewDesign).apply();
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.profileDesignChanged);
+    }
+
     public static void toggleFrameMetricsEnabled() {
         frameMetricsEnabled = !frameMetricsEnabled;
         SharedPreferences preferences = MessagesController.getGlobalMainSettings();
@@ -1448,10 +1486,6 @@ public class SharedConfig {
         editor.apply();
     }
 
-    public static void toggleChatBlur() {
-        LiteMode.toggleFlag(LiteMode.FLAG_CHAT_BLUR);
-    }
-
     public static void toggleForceDisableTabletMode() {
         forceDisableTabletMode = !forceDisableTabletMode;
         SharedPreferences preferences = MessagesController.getGlobalMainSettings();
@@ -1620,7 +1654,7 @@ public class SharedConfig {
                     ConnectionsManager.setProxySettings(false, null);
                 }
             }
-            proxyList.remove(proxyInfo);
+            if (proxyList.remove(proxyInfo) && proxyInfo != null) proxyInfo.resetCheck();
             saveProxyListLocked(++proxyListRevision);
         }
     }
@@ -1847,7 +1881,7 @@ public class SharedConfig {
     }
 
     public static boolean canBlurChat() {
-        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP;
+        return LiteMode.isBlurSupported();
     }
 
     public static boolean canUseLiquidGlass() {
@@ -1911,13 +1945,6 @@ public class SharedConfig {
         return getDevicePerformanceClass() <= PERFORMANCE_CLASS_AVERAGE;
     }
 
-    public static void toggleUseNewBlur() {
-        useNewBlur = !useNewBlur;
-        ApplicationLoader.applicationContext.getSharedPreferences("mainconfig", Activity.MODE_PRIVATE)
-                .edit()
-                .putBoolean("useNewBlur", useNewBlur)
-                .apply();
-    }
 
 
 

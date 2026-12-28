@@ -64,9 +64,15 @@ public final class MessageMenuTelegramPlus {
             List<Integer> options,
             Theme.ResourcesProvider resourcesProvider
     ) {
-        if (popupLayout == null || rows == null || options == null) {
-            return;
-        }
+        applyAndGetRowUpdate(popupLayout, rows, options, resourcesProvider);
+    }
+
+    public static Runnable applyAndGetRowUpdate(
+            ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout,
+            ActionBarMenuSubItem[] rows, List<Integer> options,
+            Theme.ResourcesProvider resourcesProvider
+    ) {
+        if (popupLayout == null || rows == null || options == null) return null;
         try {
             int viewport = AndroidUtilities.displaySize != null
                     ? Math.min(AndroidUtilities.displaySize.x, AndroidUtilities.displaySize.y)
@@ -112,24 +118,35 @@ public final class MessageMenuTelegramPlus {
                     icon.setPadding(0, 0, 0, 0);
                     icon.setBackground(null);
                 }
-                if (row.getVisibility() == View.VISIBLE) {
-                    attached.add(new RowEntry(row, category(option)));
-                }
+                attached.add(new RowEntry(row, category(option)));
             }
 
-            insertSemanticDividers(attached, resourcesProvider);
-            updateRoundedSelectors(attached);
+            Runnable updateGroups = () -> {
+                updateSemanticDividers(attached, resourcesProvider);
+                updateRoundedSelectors(attached);
+            };
+            for (int i = popupLayout.getItemsCount() - 1; i >= 0; i--) {
+                if (popupLayout.getItemAt(i) instanceof MessageMenuCompactView compact) {
+                    compact.setOnRowsChanged(updateGroups);
+                    break;
+                }
+            }
+            updateGroups.run();
             styleSwipeBackPages(popupLayout, minWidth, accent, selectorAlpha);
             popupLayout.setPopupOverlayDrawable(new LiquidGlassForeground(resourcesProvider));
             popupLayout.requestLayout();
-        } catch (Throwable ignored) {
-
+            return updateGroups;
+        } catch (RuntimeException error) {
+            org.telegram.messenger.FileLog.e(error);
+            return null;
         }
     }
 
     public static boolean shouldAnimate() {
         return SharedConfig.animationsEnabled()
-                && !AndroidUtilities.isAccessibilityTouchExplorationEnabled();
+                && !AndroidUtilities.isAccessibilityTouchExplorationEnabled()
+                && (android.os.Build.VERSION.SDK_INT >= 26 ? ValueAnimator.areAnimatorsEnabled()
+                        : AndroidUtilities.getAnimatorDurationScale() > 0f);
     }
 
     private static boolean useReducedEffects() {
@@ -168,7 +185,6 @@ public final class MessageMenuTelegramPlus {
 
         for (View item : collectAnimatedItems(popupLayout)) {
             item.animate().cancel();
-            item.setAlpha(0f);
             item.setTranslationX(AndroidUtilities.dp(anchorRight ? cardOffset : -cardOffset));
             item.setTranslationY(AndroidUtilities.dp(menuBelowAnchor ? -2 : 2));
             if (item instanceof ActionBarMenuSubItem) {
@@ -212,7 +228,6 @@ public final class MessageMenuTelegramPlus {
             long delay = (animateContainer ? 24L : 38L)
                     + Math.min(i, MAX_STAGGERED_ITEMS) * (reduced ? 6L : 11L);
             item.animate()
-                    .alpha(1f)
                     .translationX(0f)
                     .translationY(0f)
                     .setStartDelay(delay)
@@ -241,10 +256,13 @@ public final class MessageMenuTelegramPlus {
         }
     }
 
-    private static void resetAnimatedState(
+    public static void resetAnimatedState(
             ChatScrimPopupContainerLayout container,
             ActionBarPopupWindow.ActionBarPopupWindowLayout popupLayout
     ) {
+        if (popupLayout != null && popupLayout.getPopupOverlayDrawable() instanceof LiquidGlassForeground foreground) {
+            foreground.stopShimmer();
+        }
         if (container != null) {
             container.animate().cancel();
             container.setAlpha(1f);
@@ -255,7 +273,6 @@ public final class MessageMenuTelegramPlus {
         }
         for (View item : collectAnimatedItems(popupLayout)) {
             item.animate().cancel();
-            item.setAlpha(1f);
             item.setTranslationX(0f);
             item.setTranslationY(0f);
             if (item instanceof ActionBarMenuSubItem) {
@@ -289,12 +306,14 @@ public final class MessageMenuTelegramPlus {
         return result;
     }
 
-    private static void insertSemanticDividers(
+    private static void updateSemanticDividers(
             ArrayList<RowEntry> rows,
             Theme.ResourcesProvider resourcesProvider
     ) {
         RowEntry previous = null;
         for (RowEntry current : rows) {
+            if (current.divider != null) current.divider.setVisibility(View.GONE);
+            if (current.row.getVisibility() != View.VISIBLE) continue;
             if (previous != null
                     && current.category > previous.category
                     && current.row.getParent() == previous.row.getParent()
@@ -302,11 +321,18 @@ public final class MessageMenuTelegramPlus {
                 ViewGroup parent = (ViewGroup) current.row.getParent();
                 int previousIndex = parent.indexOfChild(previous.row);
                 int currentIndex = parent.indexOfChild(current.row);
+                while (previousIndex >= 0 && previousIndex + 1 < currentIndex
+                        && parent.getChildAt(previousIndex + 1).getVisibility() == View.GONE) {
+                    previousIndex++;
+                }
                 if (previousIndex >= 0 && currentIndex == previousIndex + 1) {
-                    PlusDivider divider = new PlusDivider(parent.getContext(), resourcesProvider);
-                    parent.addView(divider, currentIndex, new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            AndroidUtilities.dp(6)));
+                    if (current.divider == null) {
+                        current.divider = new PlusDivider(parent.getContext(), resourcesProvider);
+                        current.divider.setTag(org.telegram.messenger.R.id.fit_width_tag, Boolean.TRUE);
+                        parent.addView(current.divider, currentIndex, new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, AndroidUtilities.dp(6)));
+                    }
+                    current.divider.setVisibility(View.VISIBLE);
                 }
             }
             previous = current;
@@ -315,6 +341,7 @@ public final class MessageMenuTelegramPlus {
 
     private static void updateRoundedSelectors(ArrayList<RowEntry> rows) {
         for (RowEntry entry : rows) {
+            if (entry.row.getVisibility() != View.VISIBLE) continue;
             ViewParentState state = getNeighbourState(entry.row);
             entry.row.updateSelectorBackground(state.top, state.bottom, 14);
         }
@@ -453,6 +480,7 @@ public final class MessageMenuTelegramPlus {
 
     private static final class RowEntry {
         final ActionBarMenuSubItem row;
+        PlusDivider divider;
         final int category;
 
         RowEntry(ActionBarMenuSubItem row, int category) {
@@ -595,16 +623,20 @@ public final class MessageMenuTelegramPlus {
             canvas.drawRoundRect(glassRect, radius, radius, strokePaint);
         }
 
-        void startShimmer(boolean reduced) {
+        void stopShimmer() {
             if (shimmerAnimator != null) {
                 shimmerAnimator.cancel();
                 shimmerAnimator = null;
             }
-            if (reduced) {
+            if (shimmerProgress >= 0f) {
                 shimmerProgress = -1f;
                 invalidateSelf();
-                return;
             }
+        }
+
+        void startShimmer(boolean reduced) {
+            stopShimmer();
+            if (reduced) return;
             shimmerAnimator = ValueAnimator.ofFloat(0f, 1f);
             shimmerAnimator.setStartDelay(55L);
             shimmerAnimator.setDuration(470L);

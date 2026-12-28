@@ -711,7 +711,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
             if (emojiTabs.recentTab != null) {
                 emojiTabs.recentTab.setOnLongClickListener(e -> {
                     onRecentLongClick();
-                    // NimarkoGram: gate haptic on disableVibration.
                     if (!app.nimarkogram.messenger.AppConfig.disableVibration) {
                         try {
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
@@ -975,7 +974,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                 if (type == TYPE_TAGS || type == TYPE_STICKER_SET_EMOJI || !isLongPressEnabled) return false;
                 if (view instanceof ImageViewEmoji && (type == TYPE_REACTIONS || type == TYPE_EXPANDABLE_REACTIONS)) {
                     incrementHintUse();
-                    // NimarkoGram: gate haptic on disableVibration.
                     if (!app.nimarkogram.messenger.AppConfig.disableVibration) {
                         try {
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -1046,7 +1044,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                     };
                     dialog.show();
 
-                    // NimarkoGram: gate haptic on disableVibration.
                     if (!app.nimarkogram.messenger.AppConfig.disableVibration) {
                         try {
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
@@ -1092,7 +1089,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                     onEmojiClick(viewEmoji, viewEmoji.span);
                 }
                 if (type != TYPE_REACTIONS && type != TYPE_TAGS && !app.nimarkogram.messenger.AppConfig.disableVibration) {
-                    // NimarkoGram: gate haptic on disableVibration.
                     try {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
                     } catch (Exception ignore) {}
@@ -1100,7 +1096,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
             } else if (view instanceof ImageView) {
                 onEmojiClick(view, null);
                 if (type != TYPE_REACTIONS && type != TYPE_TAGS && !app.nimarkogram.messenger.AppConfig.disableVibration) {
-                    // NimarkoGram: gate haptic on disableVibration.
                     try {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
                     } catch (Exception ignore) {}
@@ -1109,7 +1104,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                 EmojiPackExpand button = (EmojiPackExpand) view;
                 expand(position, button);
                 if (type != TYPE_REACTIONS && type != TYPE_TAGS && !app.nimarkogram.messenger.AppConfig.disableVibration) {
-                    // NimarkoGram: gate haptic on disableVibration.
                     try {
                         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
                     } catch (Exception ignore) {}
@@ -1177,7 +1171,7 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
 
         bigReactionImageReceiver.setLayerNum(7);
 
-        if (isAnimatedShow()) {
+        if (isAnimatedShow() && !isReactionPreview()) {
             HwEmojis.beforePreparing();
         }
         updateRows(true, false);
@@ -3639,7 +3633,7 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
     }
 
     private void incrementHintUse() {
-        if (type == TYPE_SET_DEFAULT_REACTION) {
+        if (isReactionPreview() || type == TYPE_SET_DEFAULT_REACTION) {
             return;
         }
         final String key = "emoji" + (type == TYPE_EMOJI_STATUS || type == TYPE_EMOJI_STATUS_TOP || type == TYPE_EMOJI_STATUS_CHANNEL || type == TYPE_EMOJI_STATUS_CHANNEL_TOP ? "status" : "reaction") + "usehint";
@@ -3648,6 +3642,8 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
             MessagesController.getGlobalMainSettings().edit().putInt(key, value + 1).apply();
         }
     }
+
+    protected boolean isReactionPreview() { return false; }
 
     protected boolean canActivateEmojiGrid() { return true; }
 
@@ -4184,7 +4180,7 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                     }
                 }
 
-                if (!pack.installed && type != TYPE_AVATAR_CONSTRUCTOR && type != TYPE_SET_REPLY_ICON && type != TYPE_SET_REPLY_ICON_BOTTOM && type != TYPE_CHAT_REACTIONS) {
+                if (!isReactionPreview() && !pack.installed && type != TYPE_AVATAR_CONSTRUCTOR && type != TYPE_SET_REPLY_ICON && type != TYPE_SET_REPLY_ICON_BOTTOM && type != TYPE_CHAT_REACTIONS) {
                     positionToButton.put(totalCount, packs.size());
                     totalCount++;
                     rowHashCodes.add(3321 + 13L * set.id);
@@ -5000,6 +4996,9 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         isAttached = true;
+        if (rowsUpdatePending) {
+            updateRowsDelayed();
+        }
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.featuredEmojiDidLoad);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.stickersDidLoad);
         NotificationCenter.getInstance(currentAccount).addWeakObserver(this, NotificationCenter.recentEmojiStatusesUpdate);
@@ -5019,6 +5018,9 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
         super.onDetachedFromWindow();
         setBigReactionAnimatedEmoji(null);
         isAttached = false;
+        AndroidUtilities.cancelRunOnUIThread(updateRowsDelayed);
+        AndroidUtilities.cancelRunOnUIThread(updateRows);
+        NotificationCenter.getGlobalInstance().removeDelayed(updateRows);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.featuredEmojiDidLoad);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.stickersDidLoad);
         NotificationCenter.getInstance(currentAccount).removeObserver(this, NotificationCenter.recentEmojiStatusesUpdate);
@@ -5033,13 +5035,22 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
         }
     }
 
-    private final Runnable updateRows = () -> updateRows(true, true);
+    private boolean rowsUpdatePending;
+    private final Runnable updateRows = () -> {
+        if (isAttached && rowsUpdatePending) {
+            rowsUpdatePending = false;
+            updateRows(true, true);
+        }
+    };
     private final Runnable updateRowsDelayed = () -> {
+        if (!isAttached || !rowsUpdatePending) return;
         NotificationCenter.getGlobalInstance().removeDelayed(updateRows);
         NotificationCenter.getGlobalInstance().doOnIdle(updateRows);
     };
 
     private void updateRowsDelayed() {
+        rowsUpdatePending = true;
+        if (!isAttached) return;
         AndroidUtilities.cancelRunOnUIThread(updateRowsDelayed);
         AndroidUtilities.runOnUIThread(updateRowsDelayed);
     }
@@ -6207,7 +6218,6 @@ public class SelectAnimatedEmojiDialog extends FrameLayout implements Notificati
                 }
             }, () -> {
                 if (date != null) {
-                    // NimarkoGram: gate haptic on disableVibration.
                     if (!app.nimarkogram.messenger.AppConfig.disableVibration) {
                         try {
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);

@@ -1,11 +1,4 @@
-"""
-extera_utils.get_caller — resolve which plugin is currently executing.
-
-The engine loads every plugin as a top-level module named by its plugin id
-(``getPython().getModule(<id>)``), so the *module name* of a plugin's own
-frame is exactly its id. ``get_plugin_id()`` walks up the call stack and
-returns the nearest frame whose module name is a currently-loaded plugin.
-"""
+# Modifications Copyright (C) 2026 Ettacent
 
 import sys
 
@@ -25,8 +18,12 @@ def _loaded_plugin_ids():
     except Exception:
         return None
 
-def get_plugin_id():
-    """Return the id of the plugin calling this function, or ``None``."""
+def get_plugin_id(fn=None):
+    if fn is not None:
+        from plugin_runtime import capture_callback_owner
+        token = capture_callback_owner(fn)
+        if token is not None:
+            return str(token.getPluginId())
     ids = _loaded_plugin_ids()
     fallback = None
     frame = sys._getframe(1)  

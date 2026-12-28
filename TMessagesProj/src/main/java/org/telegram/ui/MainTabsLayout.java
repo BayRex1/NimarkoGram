@@ -59,6 +59,95 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
     private static final float[] PASS_TEXT_SIZES_DP = {12f, 12f, 10f};
     private static final int[] PASS_PADDINGS_DP = {16, 8, 4};
 
+    private static final float[] NAVIGATION_SIZES = {12f, 11.5f, 11f, 10.5f, 10f};
+    private boolean fitNavigationLabels;
+
+    public void setFitNavigationLabels(boolean enabled) {
+        if (fitNavigationLabels == enabled) return;
+        fitNavigationLabels = enabled;
+        requestLayout();
+    }
+
+    public static int navigationMaxWidth() {
+        return dp(328 + DialogsActivity.MAIN_TABS_MARGIN * 2);
+    }
+
+    private Tab[] navigationTabs;
+    private static final Tab EMPTY_TAB = () -> 0f;
+
+    public static float fitNavigation(Tab[] tabs, int count, int available, int[] widths) {
+        return fitNavigation(tabs, count, available, widths, false);
+    }
+
+    public static float fitOrganizer(GlassTabView[] tabs, int count, int available, int[] widths) {
+        fitNavigation(tabs, count, available, widths);
+        for (int i = 0; i < count; i++) {
+            if (tabs[i].measureOrganizerTextWidth(NAVIGATION_SIZES[0], false) + dp(4) > widths[i]) {
+                return fitNavigation(tabs, count, available, widths, true);
+            }
+        }
+        return NAVIGATION_SIZES[0];
+    }
+
+    private static float fitNavigation(Tab[] tabs, int count, int available, int[] widths, boolean organizer) {
+        final int padding = dp(organizer ? 2 : 9);
+        float size = NAVIGATION_SIZES[0];
+        int total = 0, visible = 0;
+        for (float candidate : NAVIGATION_SIZES) {
+            size = candidate;
+            total = visible = 0;
+            for (int i = 0; i < count; i++) {
+                if (tabs[i] == null) {
+                    widths[i] = 0;
+                    continue;
+                }
+                float label = organizer && tabs[i] instanceof GlassTabView tab
+                        ? tab.measureOrganizerTextWidth(size, true) : tabs[i].measureTextWidth(size);
+                int desired = Math.max(dp(44), (int) Math.ceil(label) + padding * 2);
+                widths[i] = desired;
+                total += desired;
+                visible++;
+            }
+            if (total <= available) break;
+        }
+        final int minimum = Math.min(dp(44), available / Math.max(1, visible));
+        int extra = available - minimum * visible;
+        int weight = total - minimum * visible;
+        for (int i = 0; i < count; i++) {
+            if (tabs[i] == null) continue;
+            int demand = widths[i] - minimum;
+            int share;
+            if (visible == 1) share = extra;
+            else if (extra >= weight) share = demand + (extra - weight) / visible;
+            else share = Math.round((float) extra * demand / weight);
+            widths[i] = minimum + share;
+            extra -= share;
+            weight -= demand;
+            visible--;
+        }
+        return size;
+    }
+
+    private void measureNavigation(int width, int height, int tabHeight) {
+        int count = getChildCount();
+        int available = Math.max(0, width - getPaddingLeft() - getPaddingRight());
+        if (navigationTabs == null || navigationTabs.length != count) navigationTabs = new Tab[count];
+        if (tabsWidth == null || tabsWidth.length < count) tabsWidth = new int[count];
+        for (int i = 0; i < count; i++) {
+            View tab = getChildAt(i);
+            navigationTabs[i] = !isViewVisible(tab) ? null : tab instanceof Tab label ? label : EMPTY_TAB;
+        }
+        float size = fitNavigation(navigationTabs, count, available, tabsWidth);
+        for (int i = 0; i < count; i++) {
+            if (navigationTabs[i] != null) navigationTabs[i].setTextSizeDp(size);
+            getChildAt(i).measure(MeasureSpec.makeMeasureSpec(tabsWidth[i], MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(Math.max(0, tabHeight), MeasureSpec.EXACTLY));
+            navigationTabs[i] = null;
+        }
+        setMeasuredDimension(width, height);
+        calculateTotalSizesAfterMeasure();
+    }
+
     private int maxWidthPx;
 
     public void setMaxWidth(int maxWidthPx) {
@@ -76,6 +165,11 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
 
         if (maxWidthPx > 0 && width > maxWidthPx) {
             width = maxWidthPx;
+        }
+
+        if (fitNavigationLabels) {
+            measureNavigation(width, height, tabHeight);
+            return;
         }
 
         final int maxTotalWidthForTabs = width - getPaddingLeft() - getPaddingRight();
@@ -350,6 +444,8 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
     private float animatedLongSelectedViewOffsetX;
 
     private boolean isInLongPress;
+    private View selectionBeforeDrag;
+    private boolean releasingNavigation;
     private float lastLongSelectedViewCenterX;
     private float lastLongSelectedViewWidth;
     private View lastLongSelectedView;
@@ -360,7 +456,11 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
 
             if (child.getVisibility() != View.VISIBLE) continue;
 
-            if (x >= child.getLeft() && x <= child.getRight()
+            if (parent instanceof MainTabsLayout tabs && tabs.fitNavigationLabels) {
+                if (tabs.isViewVisible(child) && child.getWidth() > 0
+                        && x >= child.getX() && x < child.getX() + child.getWidth()
+                        && y >= child.getTop() && y < child.getBottom()) return child;
+            } else if (x >= child.getLeft() && x <= child.getRight()
                     && y >= child.getTop() && y <= child.getBottom()) {
                 return child;
             }
@@ -377,7 +477,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
                 animatedLongSelectedViewCenterX = selected.getX() + selected.getWidth() / 2f;
                 animatedLongSelectedViewOffsetX = animatedLongSelectedViewCenterX - x;
                 selectedTabPositionOffsetX.animateToFinalPosition(0);
-                if (selected != found && found != null) {
+                if (!fitNavigationLabels && selected != found && found != null) {
                     found.performClick();
                 }
             }
@@ -439,6 +539,7 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
         public boolean onLongPressRequestedAt(View view, float x, float y) {
             checkPivot(view, x, y);
             isInLongPress = true;
+            if (fitNavigationLabels) selectionBeforeDrag = findSelectedTab();
             AndroidUtilities.cancelRunOnUIThread(restoreDrawSelector);
             setSkipDrawSelector(true);
             checkLongMove(x, y, true, false);
@@ -461,11 +562,18 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
 
         @Override
         public void onLongPressFinish(View view, float x, float y) {
+            if (fitNavigationLabels && !releasingNavigation) {
+                onLongPressCancelled(view, x, y);
+                return;
+            }
+            selectionBeforeDrag = null;
             checkPivot(view, x, y);
             checkLongMove(x, y, false, true);
             isInLongPress = false;
             AndroidUtilities.runOnUIThread(restoreDrawSelector, 450);
-            if (lastLongSelectedView != null) {
+            if (lastLongSelectedView != null && (!fitNavigationLabels
+                    || lastLongSelectedView.getParent() == MainTabsLayout.this
+                    && isViewVisible(lastLongSelectedView) && lastLongSelectedView.getWidth() > 0)) {
                 lastLongSelectedView.performClick();
             }
             lastLongSelectedView = null;
@@ -476,7 +584,18 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
         @Override
         public void onLongPressCancelled(View view, float x, float y) {
             checkPivot(view, x, y);
-            checkLongMove(x, y, false, true);
+            if (fitNavigationLabels) {
+                View previous = selectionBeforeDrag;
+                selectionBeforeDrag = null;
+                if (previous != null && previous.getParent() == MainTabsLayout.this && isViewVisible(previous)) {
+                    setTabSelected(previous, true);
+                    selectedTabPositionX.animateToFinalPosition(getCenterX(previous));
+                } else {
+                    setSkipDrawSelector(false);
+                }
+            } else {
+                checkLongMove(x, y, false, true);
+            }
             isInLongPress = false;
             AndroidUtilities.runOnUIThread(restoreDrawSelector, 450);
             lastLongSelectedView = null;
@@ -562,7 +681,23 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        clickHelper.onTouchEvent(this, ev);
+        boolean release = fitNavigationLabels && isInLongPress && ev.getActionMasked() == MotionEvent.ACTION_UP;
+        releasingNavigation = release;
+        try {
+            clickHelper.onTouchEvent(this, ev);
+        } finally {
+            releasingNavigation = false;
+        }
+        if (release) {
+            MotionEvent cancel = MotionEvent.obtain(ev);
+            try {
+                cancel.setAction(MotionEvent.ACTION_CANCEL);
+                super.dispatchTouchEvent(cancel);
+            } finally {
+                cancel.recycle();
+            }
+            return true;
+        }
         return super.dispatchTouchEvent(ev);
     }
 
@@ -580,6 +715,8 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
+            if (parent instanceof MainTabsLayout owner && owner.fitNavigationLabels
+                    && (view.getWidth() <= 0 || !owner.isViewVisible(view))) continue;
 
             float centerX = view.getX() + view.getWidth() * 0.5f;
 
@@ -612,7 +749,13 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
+            if (parent instanceof MainTabsLayout owner && owner.fitNavigationLabels
+                    && (view.getWidth() <= 0 || !owner.isViewVisible(view))) continue;
 
+            if (parent instanceof MainTabsLayout tabs && tabs.fitNavigationLabels
+                    && x >= view.getX() && x < view.getX() + view.getWidth()) {
+                return view;
+            }
             float centerX = view.getX() + view.getWidth() * 0.5f;
             float distance = Math.abs(centerX - x);
 
@@ -638,6 +781,8 @@ public class MainTabsLayout extends AnimatedLinearLayout implements ItemOptions.
             if (view == null || view.getVisibility() != View.VISIBLE) {
                 continue;
             }
+            if (parent instanceof MainTabsLayout owner && owner.fitNavigationLabels
+                    && (view.getWidth() <= 0 || !owner.isViewVisible(view))) continue;
 
             float centerX = view.getX() + view.getWidth() * 0.5f;
 

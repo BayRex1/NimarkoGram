@@ -98,6 +98,16 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
     long dialogId;
     long threadMsgId;
 
+    public static final float PREMIUM_EFFECT_SCALE = 1.49926f;
+
+    public static void positionPremiumEffect(ImageReceiver effect, float x, float y, float width, float height, boolean outgoing) {
+        float size = height * PREMIUM_EFFECT_SCALE;
+        float paddingHorizontal = size * 0.0546875f;
+        float centerY = y + height / 2f;
+        float top = centerY - size / 2f - size * 0.00279f;
+        effect.setImageCoords(outgoing ? x + width - size + paddingHorizontal : x - paddingHorizontal, top, size, size);
+    }
+
     public EmojiAnimationsOverlay(FrameLayout frameLayout, int currentAccount) {
         this.contentLayout = frameLayout;
         this.currentAccount = currentAccount;
@@ -290,11 +300,6 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
         draw(canvas, null, null);
     }
 
-    /**
-     * Draw every effect except the message currently owned by an external
-     * presentation surface. Other chats rows keep animating normally while
-     * the selected photo/sticker is guaranteed to have a single pixel owner.
-     */
     public void draw(Canvas canvas, MessageObject suppressedMessage,
             MessageObject.GroupedMessages suppressedGroup) {
         if (isChatCoveredByBrowser()) {
@@ -381,16 +386,8 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
                         && !isSuppressed(drawingObject,
                                 suppressedMessage, suppressedGroup)) {
                     if (drawingObject.isPremiumSticker && !drawingObject.isMessageEffect) {
-                        float size = drawingObject.lastH * 1.49926f;
-                        float paddingHorizontal = size * 0.0546875f;
-                        float centerY = drawingObject.lastY + drawingObject.lastH / 2f;
-                        float top = centerY - size / 2f - size * 0.00279f;
-                        if (!drawingObject.isOut) {
-                            drawingObject.imageReceiver.setImageCoords(drawingObject.lastX - paddingHorizontal, top, size, size);
-                        } else {
-                            drawingObject.imageReceiver.setImageCoords(drawingObject.lastX + drawingObject.lastW - size + paddingHorizontal, top, size, size);
-                        }
-
+                        positionPremiumEffect(drawingObject.imageReceiver, drawingObject.lastX, drawingObject.lastY,
+                                drawingObject.lastW, drawingObject.lastH, drawingObject.isOut);
                         if (!drawingObject.isOut) {
                             canvas.save();
                             canvas.scale(-1f, 1, drawingObject.imageReceiver.getCenterX(), drawingObject.imageReceiver.getCenterY());
@@ -426,11 +423,6 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
                 } else {
                     isDone = (drawingObject.wasPlayed && drawingObject.imageReceiver.getLottieAnimation() != null && drawingObject.imageReceiver.getLottieAnimation().getCurrentFrame() >= drawingObject.imageReceiver.getLottieAnimation().getFramesCount() - 2);
                 }
-                // NG (chat/input freeze): an effect whose lottie doc failed to load or was evicted from cache
-                // (getLottieAnimation()==null) never satisfies isDone, so draw()'s unconditional contentLayout
-                // .invalidate() below would repaint the WHOLE chat + input every frame forever (only cleared by
-                // re-entering the chat). Bound it: drop such an object after a short grace, plus a hard cap for
-                // any other stuck state. Legit effects carry a non-null lottie and drain via isDone in ~1-3 s.
                 long nmNow = UiAnimationClock.now();
                 if (drawingObject.startTime < 0) drawingObject.startTime = nmNow;
                 long nmElapsed = nmNow - drawingObject.startTime;
@@ -512,7 +504,6 @@ public class EmojiAnimationsOverlay implements NotificationCenter.NotificationCe
     }
 
     public boolean onTapItem(ChatMessageCell view, ChatActivity chatActivity, boolean userTapped) {
-        // NimarkoGram: respect "Disable premium-sticker animation".
         if (isChatCoveredByBrowser()) return false;
         if (app.nimarkogram.messenger.AppConfig.disablePremStickAnim) {
             return false;

@@ -1,4 +1,5 @@
 # Modifications Copyright (C) 2026 Ettacent
+
 import os
 import traceback
 from contextlib import contextmanager
@@ -41,18 +42,15 @@ _hook_account = ContextVar('plugin_hook_account', default=None)
 
 
 def get_selected_account() -> int:
-    """Return the account selected in the app UI."""
     return UserConfig.selectedAccount
 
 
 def get_hook_account() -> Optional[int]:
-    """Return the account associated with the current plugin callback, if any."""
     return _hook_account.get()
 
 
 @contextmanager
 def account_scope(account: Optional[int]):
-    """Set the callback account for the duration of this scope."""
     previous = _hook_account.set(account)
     try:
         yield
@@ -89,7 +87,6 @@ def run_on_queue(fn: callable, queue_name: str=PLUGINS_QUEUE, delay: int=0):
             log(f'Error posting runnable to queue \'{queue_name}\': {e}\n{traceback.format_exc()}')
 
 def RequestCallback(fn: callable):
-    """Create a stale-safe Java RequestDelegate for this plugin runtime."""
     token = capture_callback_owner(fn)
     if token is None:
         raise RuntimeError('RequestCallback requires a plugin runtime')
@@ -107,7 +104,6 @@ def send_request(request: Any, fn: callable, account: Optional[int]=None) -> int
     return manager.sendRequest(request, callback)
 
 def observe_notifications(notification_center, fn: callable, *notification_ids):
-    """Register a stale-safe, runtime-owned NotificationCenter observer."""
     token = capture_callback_owner(fn)
     if token is None:
         raise RuntimeError(
@@ -197,11 +193,7 @@ def _format_message_text(text, entities, parse_mode: Optional[str]):
 def _parse_html(text: str):
     from extera_utils.text_formatting import ParsedMessage, _HTMLToEntities
 
-    class MessageHTMLParser(_HTMLToEntities):
-        def updatepos(self, start, end):
-            return end
-
-    parser = MessageHTMLParser()
+    parser = _HTMLToEntities()
     parser.feed(text)
     parser.close()
     entities = sorted(parser.entities, key=lambda entity: (entity.offset, entity.length))
@@ -217,7 +209,15 @@ def _to_java_entities(entities):
     return result
 
 
-def send_message(params: dict, account: Optional[int]=None, *, parse_mode: Optional[str]=None):
+def send_message(params: dict, mode_or_account=None, *, account: Optional[int]=None, parse_mode: Optional[str]=None):
+    if isinstance(mode_or_account, str) and mode_or_account.lower() in ('html', 'markdown'):
+        if parse_mode is not None:
+            raise TypeError('parse_mode specified twice')
+        parse_mode = mode_or_account
+    elif mode_or_account is not None:
+        if account is not None:
+            raise TypeError('account specified twice')
+        account = int(mode_or_account)
     params = dict(params or {})
     if parse_mode:
         field = 'message' if params.get('message') else 'caption'
@@ -487,8 +487,6 @@ def edit_message(message_obj: Any, text: Optional[str]=None, file_path: Optional
                     log(f'An error occurred while calling editMessage: {e}\n{traceback.format_exc()}')
 
 class AccountClient:
-    """An account-bound view of the existing client helpers."""
-
     __slots__ = ('account',)
 
     def __init__(self, account: int):
@@ -590,15 +588,12 @@ class AccountClient:
 
 
 def get_client(account: Optional[int]=None) -> AccountClient:
-    """Bind to an explicit account, the callback account, or the UI selection."""
     if account is None:
         account = get_hook_account()
     return AccountClient(get_selected_account() if account is None else account)
 
 
 class _NotificationCenterDelegateMeta(type):
-    """Compatibility constructor which never publishes a Chaquopy proxy."""
-
     def __call__(cls, *args, **kwargs):
         target = super().__call__(*args, **kwargs)
         callback = getattr(target, 'didReceivedNotification', None)
@@ -614,7 +609,5 @@ class _NotificationCenterDelegateMeta(type):
 
 class NotificationCenterDelegate(
         metaclass=_NotificationCenterDelegateMeta):
-    """Legacy subclass API backed by a revocable Java invocation handler."""
-
     def didReceivedNotification(self, id, account, args):
         return None

@@ -1,6 +1,8 @@
 
 /* Modifications Copyright (C) 2026 Ettacent */
 
+/* Copyright github.com/arsLan4k1390, 2022-2026. Licensed under GNU GPL v2 or later. */
+
 package app.nimarkogram.messenger.preferences;
 
 import android.os.Build;
@@ -84,7 +86,6 @@ public class DebugPreferencesActivity extends BasePreferencesActivity {
         if (id == ID_SHOW_RPC_ERRORS) {
             AppConfig.toggleShowRPCErrors();
             applyCheck(item, view, AppConfig.showRPCErrors);
-            showRestartBulletin();
         } else if (id == ID_OLD_TIME_STYLE) {
             AppConfig.toggleOldTimeStyle();
             applyCheck(item, view, AppConfig.oldTimeStyle);
@@ -96,28 +97,23 @@ public class DebugPreferencesActivity extends BasePreferencesActivity {
                         int source = sel >= 0 && sel < values.length
                                 ? values[sel] : AppConfig.AUDIO_SOURCE_DEFAULT;
                         AppConfig.setAudioSource(source);
-                        SettingsHelper.updateButtonValue(view, audioSourceLabel(source));
                         if (listView != null && listView.adapter != null) listView.adapter.update(true);
                     });
         } else if (id == ID_JACKSON_JSON) {
             AppConfig.toggleJacksonJSON_Provider();
             applyCheck(item, view, AppConfig.jacksonJSON_Provider);
-            showRestartBulletin();
         } else if (id == ID_HIDE_VIDEO_TS) {
             AppConfig.toggleHideVideoTimestamp();
             applyCheck(item, view, AppConfig.hideVideoTimestamp);
         } else if (id == ID_REPLACE_PUNCT) {
             AppConfig.toggleReplacePunctuationMarks();
             applyCheck(item, view, AppConfig.replacePunctuationMarks);
-            showRestartBulletin();
         } else if (id == ID_EDIT_TEXT_FIX) {
             AppConfig.toggleEditTextSuggestionsFix();
             applyCheck(item, view, AppConfig.editTextSuggestionsFix);
-            showRestartBulletin();
         } else if (id == ID_SHOW_ACCOUNTS) {
             AppConfig.toggleShowAccounts();
             applyCheck(item, view, AppConfig.showAccounts);
-            showRestartBulletin();
         } else if (id == ID_SEND_MAX_QUALITY) {
             AppConfig.toggleSendVideosAtMaxQuality();
             applyCheck(item, view, AppConfig.sendVideosAtMaxQuality);

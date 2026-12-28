@@ -1,4 +1,7 @@
+# Modifications Copyright (C) 2026 Ettacent
+
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import List, Tuple, Optional
@@ -16,20 +19,24 @@ class TLEntityType(Enum):
     UNDERLINE = 'underline'
     SPOILER = 'spoiler'
     CUSTOM_EMOJI = 'custom_emoji'
+    BLOCKQUOTE = 'blockquote'
+
+    @classmethod
+    def from_(cls, entity):
+        if isinstance(entity, RawEntity):
+            return entity.type
+        return next((kind for kind, java_type in TLRPC_ENTITIES_MAP.items()
+                     if isinstance(entity, java_type)), None)
 
 @dataclass
 class RawEntity:
-    """
-    An object representing the TLRPC message entity. Contains offset, length, and
-    other optional parameters. Must be converted to a TLRPC object using
-    ``RawEntity.to_tlrpc_object()`` before sending.
-    """
     type: TLEntityType
     offset: int
     length: int
     language: Optional[str] = None
     url: Optional[str] = None
     document_id: Optional[int] = None
+    collapsed: Optional[bool] = None
 
     def to_tlrpc_object(self):
         entity = TLRPC_ENTITIES_MAP[self.type]()
@@ -41,21 +48,30 @@ class RawEntity:
             entity.url = self.url
         if self.document_id is not None:
             entity.document_id = self.document_id
+        if self.collapsed is not None and self.type is TLEntityType.BLOCKQUOTE:
+            entity.collapsed = self.collapsed
         return entity
 
 @dataclass
-class ParsedMessage:
-    """
-    An object containing the final message text and a list of RawEntity objects.
-    """
+class ParsedMessage(Mapping):
     text: str
     entities: Tuple[RawEntity, ...]
 
+    def __iter__(self):
+        return iter(('message', 'entities'))
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, key):
+        if key == 'message':
+            return self.text
+        if key == 'entities':
+            return list(self.entities)
+        raise KeyError(key)
+
+
 def count_chars_until(string: str, stop_chars: str, start_index: int = 0) -> int:
-    """
-    Returns the number of characters in 'string' (starting at 'start_index')
-    until any character from 'stop_chars' is encountered.
-    """
     for index, char in enumerate(string[start_index:], start=start_index):
         if char in stop_chars:
             return index - start_index
@@ -72,11 +88,6 @@ def get_utf16_code_unit_offset(text: str, python_char_index: int) -> int:
     return utf16_offset
 
 def to_utf16_len(text: str) -> int:
-    """
-    Returns the number of UTF-16 code units required to encode 'text'.
-    Characters outside the Basic Multilingual Plane (code point > 0xFFFF)
-    count as two code units.
-    """
     length_utf16 = 0
     for char in text:
         utf16_step = 2 if ord(char) > 65535 else 1
@@ -84,9 +95,6 @@ def to_utf16_len(text: str) -> int:
     return length_utf16
 
 def parse_markdown(markdown: str) -> ParsedMessage:
-    """
-    :raises SyntaxError: when encountered incorrect markdown syntax
-    """
     markdown = markdown.replace('\r\n', '\n').strip()
     message = ''
     message_len = 0
@@ -122,6 +130,10 @@ def parse_markdown(markdown: str) -> ParsedMessage:
                 flush_text_to_message(marker_char)
             continue
 
+        if marker_char == '!' and next_char_in_markdown == '[':
+            if re.match(r'\[[^\]]+\]\(tg://emoji\?id=\d+\)', markdown[offset:]):
+                marker_char = '['
+                offset += 1
         if marker_char == '[':
             _py_link_text_start_in_message = message_len
             _link_text = ''
@@ -164,6 +176,9 @@ def parse_markdown(markdown: str) -> ParsedMessage:
             flush_text_to_message(_link_text)
             _py_link_text_len = len(_link_text)
             
+            emoji_id = _url_or_doc_id.removeprefix('tg://emoji?id=')
+            if emoji_id.isdigit():
+                _url_or_doc_id = emoji_id
             if _url_or_doc_id.isdigit() and _py_link_text_len > 0:
                 doc_id = int(_url_or_doc_id)
                 python_entities.append(RawEntity(
@@ -305,5 +320,7 @@ TLRPC_ENTITIES_MAP = {
     TLEntityType.ITALIC: TLRPC.TL_messageEntityItalic,
     TLEntityType.UNDERLINE: TLRPC.TL_messageEntityUnderline,
     TLEntityType.SPOILER: TLRPC.TL_messageEntitySpoiler,
-    TLEntityType.CUSTOM_EMOJI: TLRPC.TL_messageEntityCustomEmoji
+    TLEntityType.CUSTOM_EMOJI: TLRPC.TL_messageEntityCustomEmoji,
 }
+if hasattr(TLRPC, 'TL_messageEntityBlockquote'):
+    TLRPC_ENTITIES_MAP[TLEntityType.BLOCKQUOTE] = TLRPC.TL_messageEntityBlockquote

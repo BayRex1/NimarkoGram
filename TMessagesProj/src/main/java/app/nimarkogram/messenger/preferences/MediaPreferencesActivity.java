@@ -1,13 +1,5 @@
 /* Modifications Copyright (C) 2026 Ettacent */
 
-/**
- * NimarkoMedia native settings screen. Mirrors the Python plugin's
- * create_settings: auto-download switch, YouTube default-format selector, ask
- * YouTube format every time. Plus a test-download tile and the supported
- * platforms info card.
- *
- * Reached from MainPreferencesActivity → "Разное" / "Misc" → NimarkoMedia.
- */
 package app.nimarkogram.messenger.preferences;
 
 import android.view.View;
@@ -69,12 +61,12 @@ public class MediaPreferencesActivity extends BasePreferencesActivity {
                     LocaleController.getString(R.string.NM_MediaSendChoiceDescription))
                     .setChecked(AppConfig.mediaSendChoice));
         }
-        items.add(UItem.asShadow(ID_SHADOW_AUTO, null));
         if (!org.telegram.messenger.BuildConfig.NIMARKO_PLAY && AppConfig.nimarkoMediaAuto && !AppConfig.mediaSendChoice) {
+            items.add(SettingsFooterItem.of(ID_SHADOW_AUTO, null));
             items.add(UItem.asHeader(ID_HEADER_FORMAT,
                     LocaleController.getString(R.string.NM_NM_YtFormat)));
-            items.add(UItem.asCheck(ID_YT_ASK,
-                    LocaleController.getString(R.string.NM_NM_YtAsk))
+            items.add(UItem.asButtonCheck(ID_YT_ASK, LocaleController.getString(R.string.NM_NM_YtAsk),
+                    LocaleController.getString(R.string.NM_CP_AskFormat))
                     .setChecked(AppConfig.nimarkoMediaYtAsk));
             if (!AppConfig.nimarkoMediaYtAsk) {
                 items.add(UItem.asRadio(ID_YT_FMT_VIDEO,
@@ -126,7 +118,6 @@ public class MediaPreferencesActivity extends BasePreferencesActivity {
         }
     }
 
-    /** Refreshes the recycler so switches/radios show the new state. */
     private void reloadMainInfo() {
         updateItemsAfterToggle();
     }

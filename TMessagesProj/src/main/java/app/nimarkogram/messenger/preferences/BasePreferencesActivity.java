@@ -2,7 +2,6 @@
 
 package app.nimarkogram.messenger.preferences;
 
-import app.nimarkogram.messenger.preferences.utils.SettingsRegistry;
 import app.nimarkogram.messenger.ui.RestartBulletin;
 import android.content.Context;
 import android.text.TextUtils;
@@ -10,7 +9,6 @@ import android.view.View;
 
 import app.nimarkogram.messenger.utils.AppRestartHelper;
 import android.widget.FrameLayout;
-import android.view.HapticFeedbackConstants;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.core.view.ViewCompat;
 import app.nimarkogram.messenger.utils.ui.PopupUtils;
@@ -44,11 +42,6 @@ import org.telegram.ui.Components.UItem;
 import org.telegram.ui.Components.UniversalAdapter;
 import org.telegram.ui.Components.UniversalRecyclerView;
 
-/**
- * NimarkoGram simplified base for preference screens. Original used many
- * SettingsRegistry / share / restart helpers we don't need for the
- * foundation build.
- */
 public abstract class BasePreferencesActivity extends BaseFragment {
     protected LinearLayoutManager layoutManager;
     protected UniversalRecyclerView listView;
@@ -71,7 +64,7 @@ public abstract class BasePreferencesActivity extends BaseFragment {
         this.actionBar.setBackButtonDrawable(new BackDrawable(false));
         this.actionBar.setAllowOverlayTitle(false);
         this.actionBar.setAllowWideSettingsTitle(true);
-        this.actionBar.setTitle(getTitle());
+        this.actionBar.setTitle(hasHeaderCell() ? null : getTitle());
         this.actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int i) {
@@ -92,27 +85,23 @@ public abstract class BasePreferencesActivity extends BaseFragment {
                 (UItem item, View v, Integer pos, Float fx, Float fy) -> self.onLongClick(item, v, pos, fx, fy));
         this.listView = universalRecyclerView;
         prepareListCallbacks();
+        universalRecyclerView.setAccessibleItemClicks(true);
         universalRecyclerView.setTranslateSelector(true);
-        //   listView.setSections(true);
-        //   listView.adapter.setApplyBackground(false);
-        //   actionBar.setAdaptiveBackground(listView);
-        // Order matters — adapter background must be cleared before the
-        // adaptive background is installed so the first onDraw paints
-        // islands on the gradient, not over a stale white background.
-        // Keep the LinearLayoutManager that UniversalRecyclerView's ctor installed
-        // (it carries the getExtraLayoutSpace override needed for doNotDetachViews).
         universalRecyclerView.setSections(true);
         this.listView.adapter.setApplyBackground(false);
-        this.actionBar.setAdaptiveBackground(this.listView);
+        if (hasHeaderCell()) {
+            actionBar.setCastShadows(false);
+            actionBar.setShadowAlpha(0);
+            actionBar.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
+        } else {
+            actionBar.setAdaptiveBackground(listView);
+        }
         this.layoutManager = universalRecyclerView.layoutManager;
         frameLayout.addView(this.listView, LayoutHelper.createFrame(-1, -1.0f));
         if (initialSearchItemId != null) {
             initialSearchScroll.run();
         }
         this.fragmentView = frameLayout;
-        // drawEdgeNavigationBar() is disabled so the system gesture indicator
-        // stays over the content without ActionBarLayout's dark gradient. Apply
-        // the bottom inset ourselves, as Telegram's SettingsActivity does.
         ViewCompat.setOnApplyWindowInsetsListener(frameLayout, this::onInsetsInternal);
         ViewCompat.requestApplyInsets(frameLayout);
         return frameLayout;
@@ -125,7 +114,7 @@ public abstract class BasePreferencesActivity extends BaseFragment {
         descriptions.add(new ThemeDescription(fragmentView, ThemeDescription.FLAG_BACKGROUND,
                 null, null, null, null, Theme.key_windowBackgroundGray));
         descriptions.add(new ThemeDescription(actionBar, ThemeDescription.FLAG_BACKGROUND,
-                null, null, null, null, Theme.key_actionBarDefault));
+                null, null, null, null, hasHeaderCell() ? Theme.key_windowBackgroundGray : Theme.key_actionBarDefault));
         descriptions.add(new ThemeDescription(actionBar, ThemeDescription.FLAG_AB_TITLECOLOR,
                 null, null, null, null, Theme.key_actionBarDefaultTitle));
         descriptions.add(new ThemeDescription(actionBar, ThemeDescription.FLAG_AB_ITEMSCOLOR,
@@ -154,11 +143,6 @@ public abstract class BasePreferencesActivity extends BaseFragment {
 
     @Override
     public boolean drawEdgeNavigationBar() {
-        // Match Telegram's SettingsActivity: keep the list edge-to-edge and
-        // reserve its inset with padding, but do not let ActionBarLayout paint
-        // an extra opaque navigation-bar gradient over it. The Android gesture
-        // indicator then stays above the settings content without a separate
-        // dark strip/background.
         return false;
     }
 
@@ -173,11 +157,7 @@ public abstract class BasePreferencesActivity extends BaseFragment {
     }
 
     public boolean onLongClick(UItem uItem, View view, int i, float f, float f2) {
-        String alias = SettingsRegistry.getInstance()
-                .getFirstSettingLink(getClass(), uItem);
-        if (TextUtils.isEmpty(alias)) return false;
-        showCopyLinkOptions(view, "tg://settings/" + alias);
-        return true;
+        return SettingsLinks.share(this, uItem, view);
     }
 
     @Override
@@ -260,17 +240,21 @@ public abstract class BasePreferencesActivity extends BaseFragment {
     }
 
     public void showCopyLinkOptions(View view, final String str) {
-        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, 1);
-        ItemOptions.makeOptions(this, view)
+        showCopyLinkOptions(this, view, str);
+    }
+
+    static void showCopyLinkOptions(BaseFragment owner, View view, String str) {
+        ItemOptions.makeOptions(owner, view)
                 .add(R.drawable.msg_copy, LocaleController.getString(R.string.CopyLink), () -> {
                     if (AndroidUtilities.addToClipboard(str)) {
-                        BulletinFactory.of(this).createCopyBulletin(LocaleController.getString(R.string.LinkCopied)).show();
+                        BulletinFactory.of(owner).createCopyBulletin(LocaleController.getString(R.string.LinkCopied)).show();
                     }
                 })
                 .add(R.drawable.msg_share, LocaleController.getString(R.string.ShareLink), () -> {
-                    showDialog(new ShareAlert(getContext(), null, str, false, str, false, getResourceProvider()));
+                    owner.showDialog(new ShareAlert(owner.getContext(), null, str, false, str, false, owner.getResourceProvider()));
                 })
-                .setScrimViewBackground(listView.getClipBackground(view))
+                .setLongPressSelectionEnabled(!(view.getParent() instanceof RecyclerListView))
+                .setDrawScrim(false)
                 .show();
     }
 
