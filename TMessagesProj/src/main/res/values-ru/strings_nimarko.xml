@@ -633,16 +633,12 @@
     <string name="RoundVideoCompositionInfo">Если отключить эффекты, видео останется квадратным, без размытия и затемнения за пределами круга и без наложений Telegram.</string>
 
     <string name="NM_LastSeenNow">был(а) только что</string>
-    <plurals name="NM_LastSeenMinutes">
-        <item quantity="one">был(а) %1$d минуту назад</item>
-        <item quantity="few">был(а) %1$d минуты назад</item>
-        <item quantity="many">был(а) %1$d минут назад</item>
-        <item quantity="other">был(а) %1$d минут назад</item>
-    </plurals>
-    <plurals name="NM_LastSeenHours">
-        <item quantity="one">был(а) %1$d час назад</item>
-        <item quantity="few">был(а) %1$d часа назад</item>
-        <item quantity="many">был(а) %1$d часов назад</item>
-        <item quantity="other">был(а) %1$d часов назад</item>
-    </plurals>
+    <string name="NM_LastSeenMinutes_one">был(а) %1$d минуту назад</string>
+    <string name="NM_LastSeenMinutes_few">был(а) %1$d минуты назад</string>
+    <string name="NM_LastSeenMinutes_many">был(а) %1$d минут назад</string>
+    <string name="NM_LastSeenMinutes_other">был(а) %1$d минут назад</string>
+    <string name="NM_LastSeenHours_one">был(а) %1$d час назад</string>
+    <string name="NM_LastSeenHours_few">был(а) %1$d часа назад</string>
+    <string name="NM_LastSeenHours_many">был(а) %1$d часов назад</string>
+    <string name="NM_LastSeenHours_other">был(а) %1$d часов назад</string>
 </resources>
