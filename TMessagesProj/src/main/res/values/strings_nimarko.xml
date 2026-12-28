@@ -576,7 +576,6 @@
     <string name="NM_SafeStars_Desc">Мультичейн и без KYC</string>
     <string name="NM_SafeStars_BuyPremiumButton">Проверить на сайте</string>
 
-    <string name="NM_LastSeenNow">online just now</string>
     <plurals name="NM_LastSeenMinutes">
         <item quantity="one">last seen %1$d minute ago</item>
         <item quantity="other">last seen %1$d minutes ago</item>
