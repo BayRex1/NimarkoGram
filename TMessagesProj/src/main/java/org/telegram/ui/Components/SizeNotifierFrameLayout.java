@@ -84,6 +84,14 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         return 0;
     }
 
+    /** Compatibility hook retained for MofGram profile/dialog blur overlays. */
+    protected void drawList(Canvas blurCanvas, boolean top, ArrayList<IViewWithInvalidateCallback> views) {
+    }
+
+    public interface IViewWithInvalidateCallback {
+        void listenInvalidate(Runnable callback);
+    }
+
     public interface SizeNotifierFrameLayoutDelegate {
         void onSizeChanged(int keyboardHeight, boolean isWidthGreater);
     }
