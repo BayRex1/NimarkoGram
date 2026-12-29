@@ -26,6 +26,7 @@ import android.text.TextPaint;
 import android.text.TextUtils;
 import android.text.style.DynamicDrawableSpan;
 import android.text.style.ImageSpan;
+import android.util.SparseArray;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
@@ -113,13 +114,6 @@ public class Emoji {
         }
     }
 
-    /**
-     * NimarkoGram: render a standard emoji to a Bitmap SYNCHRONOUSLY (for notification icons,
-     * where the device font renders some glyphs broken). Loads + alpha-masks the atlas page on
-     * the calling thread if needed (mirrors {@link #loadEmoji}), so it never paints the async
-     * placeholder. Returns null if the code isn't a known emoji or the atlas can't be read.
-     * Call off the UI thread.
-     */
     public static Bitmap renderEmojiToBitmapSync(CharSequence code, int sizePx) {
         try {
             DrawableInfo info = getDrawableInfo(code);
@@ -247,11 +241,6 @@ public class Emoji {
     }
 
     public static EmojiDrawable getEmojiDrawable(CharSequence code) {
-        if (NimarkoEmoji.isSeahorse(code)) {
-            EmojiDrawable drawable = new NimarkoEmoji.SeahorseDrawable();
-            drawable.setBounds(0, 0, drawImgSize, drawImgSize);
-            return drawable;
-        }
         DrawableInfo info = getDrawableInfo(code);
         if (info == null) {
             if (code != null) {
@@ -289,7 +278,6 @@ public class Emoji {
     }
 
     public static boolean isValidEmoji(CharSequence code) {
-        if (NimarkoEmoji.isSeahorse(code)) return true;
         if (TextUtils.isEmpty(code)) {
             return false;
         }
@@ -304,12 +292,6 @@ public class Emoji {
     }
 
     public static Drawable getEmojiBigDrawable(String code) {
-        if (NimarkoEmoji.isSeahorse(code)) {
-            EmojiDrawable drawable = new NimarkoEmoji.SeahorseDrawable();
-            drawable.setBounds(0, 0, bigImgSize, bigImgSize);
-            drawable.fullSize = true;
-            return drawable;
-        }
         EmojiDrawable ed = null;
         CompoundEmoji.CompoundEmojiDrawable compoundEmojiDrawable = CompoundEmoji.getCompoundEmojiDrawable(code);
         if (compoundEmojiDrawable != null) {
@@ -415,7 +397,6 @@ public class Emoji {
                 b = getBounds();
             }
 
-            // NimarkoGram: render system emoji typeface when systemEmoji flag is on.
             if (app.nimarkogram.messenger.AppConfig.systemEmoji) {
                 String emoji = fixEmoji(EmojiData.data[info.page][info.emojiIndex]);
                 if (fadeOwner != null && (systemEmojiOwner == null || systemEmojiOwner.get() != fadeOwner)) {
@@ -526,17 +507,7 @@ public class Emoji {
             for (int i = 0; i < length; i++) {
                 c = cs.charAt(i);
                 notOnlyEmoji = false;
-                if (c == NimarkoEmoji.SEAHORSE_CODE.charAt(0)) {
-                    if (startIndex != -1) {
-                        emojiCode.setLength(0);
-                    }
-                    startIndex = i;
-                    startLength = 1;
-                    emojiCode.setLength(0);
-                    emojiCode.append(c);
-                    doneEmoji = true;
-                    resetStartIndex = false;
-                } else if (c >= 0xD83C && c <= 0xD83E || (buf != 0 && (buf & 0xFFFFFFFF00000000L) == 0 && (buf & 0xFFFF) == 0xD83C && (c >= 0xDDE6 && c <= 0xDDFF))) {
+                if (c >= 0xD83C && c <= 0xD83E || (buf != 0 && (buf & 0xFFFFFFFF00000000L) == 0 && (buf & 0xFFFF) == 0xD83C && (c >= 0xDDE6 && c <= 0xDDFF))) {
                     if (startIndex == -1) {
                         startIndex = i;
                     } else if (resetStartIndex) {
@@ -697,11 +668,43 @@ public class Emoji {
         return replaceEmoji(cs, fontMetrics, createNew, emojiOnly, alignment, 1.0f, 0);
     }
 
+    public static void updateInputEmoji(Spannable text, Paint.FontMetricsInt fontMetrics) {
+        ImageSpan[] existing = text.getSpans(0, text.length(), ImageSpan.class);
+        if (existing.length == 0) {
+            replaceEmoji(text, fontMetrics, false);
+            return;
+        }
+        SparseArray<EmojiSpan> remaining = new SparseArray<>(existing.length);
+        boolean hasImages = false;
+        for (ImageSpan image : existing) {
+            if (!(image instanceof EmojiSpan span)) {
+                hasImages = true;
+                continue;
+            }
+            int start = text.getSpanStart(span);
+            if (start < 0) continue;
+            if (remaining.get(start) != null) text.removeSpan(span);
+            else remaining.put(start, span);
+        }
+        replaceEmoji(text, fontMetrics, false, null, DynamicDrawableSpan.ALIGN_BOTTOM, 1f, 0, remaining, hasImages);
+        for (int i = 0; i < remaining.size(); i++) {
+            text.removeSpan(remaining.valueAt(i));
+        }
+    }
+
+    private static boolean sameMetrics(Paint.FontMetricsInt a, Paint.FontMetricsInt b) {
+        return a == b || a != null && b != null && a.top == b.top && a.ascent == b.ascent
+                && a.descent == b.descent && a.bottom == b.bottom && a.leading == b.leading;
+    }
+
     public static CharSequence replaceEmoji(CharSequence cs, Paint.FontMetricsInt fontMetrics, boolean createNew, int[] emojiOnly, int alignment, float scale, int minusLimit) {
-        // Keep the local NimarkoGram emoji renderable even when Android system emoji are enabled.
-        // Other emoji still use the system font in that mode.
-        boolean containsLocalEmoji = cs != null && cs.toString().indexOf(NimarkoEmoji.SEAHORSE_CODE) >= 0;
-        if ((SharedConfig.useSystemEmoji && !containsLocalEmoji) || cs == null || cs.length() == 0) {
+        return replaceEmoji(cs, fontMetrics, createNew, emojiOnly, alignment, scale, minusLimit, null, false);
+    }
+
+    private static CharSequence replaceEmoji(CharSequence cs, Paint.FontMetricsInt fontMetrics, boolean createNew,
+                                             int[] emojiOnly, int alignment, float scale, int minusLimit,
+                                             SparseArray<EmojiSpan> remaining, boolean hasImages) {
+        if (SharedConfig.useSystemEmoji || cs == null || cs.length() == 0) {
             return cs;
         }
         Spannable s;
@@ -710,7 +713,7 @@ public class Emoji {
         } else {
             s = Spannable.Factory.getInstance().newSpannable(cs);
         }
-        ArrayList<EmojiSpanRange> emojis = parseEmojis(s, emojiOnly);
+        ArrayList<EmojiSpanRange> emojis = parseEmojis(remaining == null ? s : s.toString(), emojiOnly);
         if (emojis.isEmpty()) {
             return cs;
         }
@@ -723,9 +726,6 @@ public class Emoji {
         for (int i = 0; i < emojis.size(); ++i) {
             try {
                 EmojiSpanRange emojiRange = emojis.get(i);
-                if (SharedConfig.useSystemEmoji && !NimarkoEmoji.isSeahorse(emojiRange.code)) {
-                    continue;
-                }
                 if (animatedEmojiSpans != null && animatedEmojiSpans.length > 0) {
                     boolean hasAnimated = false;
                     for (int j = 0; j < animatedEmojiSpans.length; ++j) {
@@ -752,12 +752,29 @@ public class Emoji {
                         continue;
                     }
                 }
-                drawable = Emoji.getEmojiDrawable(emojiRange.code);
-                if (drawable != null) {
-                    span = new EmojiSpan(drawable, alignment, fontMetrics);
-                    span.emoji = emojiRange.code == null ? null : emojiRange.code.toString();
-                    span.scale = scale;
-                    s.setSpan(span, emojiRange.start, emojiRange.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (hasImages) {
+                    boolean occupied = false;
+                    for (ImageSpan image : s.getSpans(emojiRange.start, emojiRange.end, ImageSpan.class)) {
+                        if (!(image instanceof EmojiSpan)) {
+                            occupied = true;
+                            break;
+                        }
+                    }
+                    if (occupied) continue;
+                }
+                EmojiSpan old = remaining == null ? null : remaining.get(emojiRange.start);
+                if (old != null && s.getSpanFlags(old) == Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        && s.getSpanEnd(old) == emojiRange.end && TextUtils.equals(old.emoji, emojiRange.code)
+                        && old.scale == scale && old.getVerticalAlignment() == alignment && sameMetrics(old.fontMetrics, fontMetrics)) {
+                    remaining.remove(emojiRange.start);
+                } else {
+                    drawable = Emoji.getEmojiDrawable(emojiRange.code);
+                    if (drawable != null) {
+                        span = new EmojiSpan(drawable, alignment, fontMetrics);
+                        span.emoji = emojiRange.code == null ? null : emojiRange.code.toString();
+                        span.scale = scale;
+                        s.setSpan(span, emojiRange.start, emojiRange.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    }
                 }
             } catch (Exception e) {
                 FileLog.e(e);
