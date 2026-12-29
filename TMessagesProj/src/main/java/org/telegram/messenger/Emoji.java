@@ -241,6 +241,11 @@ public class Emoji {
     }
 
     public static EmojiDrawable getEmojiDrawable(CharSequence code) {
+        if (NimarkoEmoji.isSeahorse(code)) {
+            EmojiDrawable drawable = new NimarkoEmoji.SeahorseDrawable();
+            drawable.setBounds(0, 0, drawImgSize, drawImgSize);
+            return drawable;
+        }
         DrawableInfo info = getDrawableInfo(code);
         if (info == null) {
             if (code != null) {
@@ -278,6 +283,7 @@ public class Emoji {
     }
 
     public static boolean isValidEmoji(CharSequence code) {
+        if (NimarkoEmoji.isSeahorse(code)) return true;
         if (TextUtils.isEmpty(code)) {
             return false;
         }
@@ -292,6 +298,12 @@ public class Emoji {
     }
 
     public static Drawable getEmojiBigDrawable(String code) {
+        if (NimarkoEmoji.isSeahorse(code)) {
+            EmojiDrawable drawable = new NimarkoEmoji.SeahorseDrawable();
+            drawable.setBounds(0, 0, bigImgSize, bigImgSize);
+            drawable.fullSize = true;
+            return drawable;
+        }
         EmojiDrawable ed = null;
         CompoundEmoji.CompoundEmojiDrawable compoundEmojiDrawable = CompoundEmoji.getCompoundEmojiDrawable(code);
         if (compoundEmojiDrawable != null) {
@@ -698,6 +710,10 @@ public class Emoji {
     }
 
     public static CharSequence replaceEmoji(CharSequence cs, Paint.FontMetricsInt fontMetrics, boolean createNew, int[] emojiOnly, int alignment, float scale, int minusLimit) {
+        boolean containsLocalEmoji = cs != null && cs.toString().indexOf(NimarkoEmoji.SEAHORSE_CODE) >= 0;
+        if ((SharedConfig.useSystemEmoji && !containsLocalEmoji) || cs == null || cs.length() == 0) {
+            return cs;
+        }
         return replaceEmoji(cs, fontMetrics, createNew, emojiOnly, alignment, scale, minusLimit, null, false);
     }
 
