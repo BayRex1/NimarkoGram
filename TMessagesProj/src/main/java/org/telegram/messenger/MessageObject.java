@@ -14368,4 +14368,8 @@ public class MessageObject {
         }
         return total;
     }
+
+    public boolean isSettingsPreview() {
+        return false;
+    }
 }
