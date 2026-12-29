@@ -6771,6 +6771,32 @@ public class MessagesController extends BaseController implements NotificationCe
         }
     }
 
+    public void refreshViewerBlocks() {
+        ++blockedPeersLoadGeneration;
+        loadingBlockedPeers = false;
+        getBlockedPeers(true);
+    }
+
+    public void applyStoryViewerBlock(long id, boolean blocked) {
+        if (id <= 0) return;
+        boolean known = blockePeers.indexOfKey(id) >= 0;
+        TLRPC.UserFull info = getUserFull(id);
+        if (info != null) info.blocked = blocked;
+        if (blocked) {
+            blockePeers.put(id, 1);
+            TLRPC.User user = getUser(id);
+            if (user != null && user.bot) getMediaDataController().removeInline(id);
+            else getMediaDataController().removePeer(id);
+        } else {
+            blockePeers.delete(id);
+        }
+        if (known != blocked && totalBlockedCount >= 0) {
+            totalBlockedCount = Math.max(0, totalBlockedCount + (blocked ? 1 : -1));
+        }
+        if (loadingBlockedPeers) refreshViewerBlocks();
+        getNotificationCenter().postNotificationName(NotificationCenter.blockedUsersDidLoad);
+    }
+
     public void blockPeer(long id) {
         TLRPC.User user = null;
         TLRPC.Chat chat = null;
