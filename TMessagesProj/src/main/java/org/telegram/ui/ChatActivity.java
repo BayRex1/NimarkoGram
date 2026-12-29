@@ -3504,6 +3504,24 @@ public class ChatActivity extends BaseFragment implements
         return true;
     }
 
+    public boolean needsPeerPreparation() {
+        return arguments != null && !hasRestorePeers();
+    }
+
+    public boolean preparePeerForNavigation(java.util.function.BooleanSupplier current, Runnable ready, Runnable unavailable) {
+        final int account = currentAccount;
+        final UserConfig config = getUserConfig();
+        final long owner = config.getClientUserId();
+        final int login = config.loginTime;
+        final long session = app.nimarkogram.messenger.notifications.InAppNotifications.session(account);
+        final int guid = classGuid;
+        final int messageId = arguments.getInt("message_id", 0);
+        return prepareForRestore(() -> !isFinishing() && guid == classGuid && login == config.loginTime
+                && messageId == arguments.getInt("message_id", 0)
+                && app.nimarkogram.messenger.notifications.InAppNotifications.isCurrent(account, owner, session)
+                && current.getAsBoolean(), ready, unavailable);
+    }
+
     boolean prepareForRestore(java.util.function.BooleanSupplier requestStillCurrent, Runnable onReady, Runnable onUnavailable) {
         final int generation = ++restorePeerLoadGeneration;
         final int account = currentAccount;
