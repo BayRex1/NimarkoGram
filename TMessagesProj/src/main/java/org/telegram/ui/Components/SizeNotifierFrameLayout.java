@@ -94,6 +94,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
     private boolean animationInProgress;
     private boolean skipBackgroundDrawing;
     SnowflakesEffect snowflakesEffect;
+    private float transitionSnowAlpha = -1f;
     public View backgroundView;
     private GiftContainer giftContainer;
     private GiftView giftView;
@@ -708,7 +709,17 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
         }
     }
 
+    public void setSnowTransition(boolean active, float visibleFraction) {
+        float alpha = active ? Math.min(1f, Math.max(0f, visibleFraction)) : -1f;
+        if (transitionSnowAlpha == alpha) return;
+        transitionSnowAlpha = alpha;
+        if (backgroundView != null && (snowflakesEffect != null || app.nimarkogram.messenger.AppConfig.drawSnowInChat
+                || Theme.canStartHolidayAnimation())) backgroundView.invalidate();
+    }
+
     private void checkSnowflake(Canvas canvas) {
+        float alpha = transitionSnowAlpha >= 0f ? transitionSnowAlpha : 1f;
+        if (alpha <= 0f) return;
         boolean userForced = app.nimarkogram.messenger.AppConfig.drawSnowInChat;
         boolean wantSnow = userForced
                 || (Theme.canStartHolidayAnimation() && LiteMode.isEnabled(LiteMode.FLAG_CHAT_BACKGROUND));
@@ -717,7 +728,7 @@ public class SizeNotifierFrameLayout extends FrameLayout implements Theme.Colora
                 snowflakesEffect = new SnowflakesEffect(1);
                 snowflakesEffect.setForcedColor(0xFFFFFFFF);
             }
-            snowflakesEffect.onDraw(backgroundView, canvas);
+            snowflakesEffect.onDraw(backgroundView, canvas, alpha);
             backgroundView.invalidate();
         }
     }
