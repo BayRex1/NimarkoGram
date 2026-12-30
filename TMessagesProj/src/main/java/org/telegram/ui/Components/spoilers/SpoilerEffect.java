@@ -51,6 +51,7 @@ import org.telegram.ui.Components.QuoteSpan;
 import org.telegram.ui.Components.TextStyleSpan;
 
 import java.util.ArrayList;
+import java.util.WeakHashMap;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
@@ -900,4 +901,36 @@ public class SpoilerEffect extends Drawable {
         private float lifeTime, currentTime;
         private int alpha;
     }
+    private static WeakHashMap<Layout, ArrayList<RectF>> lazyLayoutLines;
+    public static void layoutDrawMaybe(Layout layout, Canvas canvas) {
+        if (layout == null) return;
+        if (canvas instanceof SizeNotifierFrameLayout.SimplerCanvas) {
+            final int wasAlpha = layout.getPaint().getAlpha();
+            layout.getPaint().setAlpha((int) (wasAlpha * .4f));
+            if (lazyLayoutLines == null) {
+                lazyLayoutLines = new WeakHashMap<>();
+            }
+            ArrayList<RectF> linesRect = lazyLayoutLines.get(layout);
+            if (linesRect == null) {
+                linesRect = new ArrayList<>();
+                final int lineCount = layout.getLineCount();
+                for (int i = 0; i < lineCount; ++i) {
+                    linesRect.add(new RectF(
+                        layout.getLineLeft(i),
+                        layout.getLineTop(i),
+                        layout.getLineRight(i),
+                        layout.getLineBottom(i)
+                    ));
+                }
+                lazyLayoutLines.put(layout, linesRect);
+            }
+            for (int i = 0; i < linesRect.size(); ++i) {
+                canvas.drawRect(linesRect.get(i), layout.getPaint());
+            }
+            layout.getPaint().setAlpha(wasAlpha);
+        } else {
+            layout.draw(canvas);
+        }
+    }
+
 }
