@@ -16387,7 +16387,89 @@ public class MessagesStorage extends BaseController {
         }
     }
 
-    public void updateUsers(ArrayList<TLRPC.User> users, boolean onlyStatus, boolean withTransaction, boolean useQueue) {
+    public boolean updateContactStatuses(ArrayList<TLRPC.User> users) {
+        return users.isEmpty() || updateUsersInternal(users, true, true);
+    }
+
+private boolean updateUsersInternal(ArrayList<TLRPC.User> users, boolean onlyStatus, boolean withTransaction) {
+        boolean complete = true;
+        SQLitePreparedStatement state = null;
+        final SQLiteDatabase transactionDatabase = database;
+        try {
+            if (onlyStatus) {
+                if (withTransaction) {
+                    database.beginTransaction();
+                }
+                state = database.executeFast("UPDATE users SET status = ? WHERE uid = ?");
+                for (int a = 0, N = users.size(); a < N; a++) {
+                    TLRPC.User user = users.get(a);
+                    state.requery();
+                    if (user.status != null) {
+                        state.bindInteger(1, user.status.expires);
+                    } else {
+                        state.bindInteger(1, 0);
+                    }
+                    state.bindLong(2, user.id);
+                    if (state.step() != 1) complete = false;
+                }
+                state.dispose();
+                state = null;
+                if (withTransaction) {
+                    database.commitTransaction();
+                }
+            } else {
+                ArrayList<Long> ids = new ArrayList<Long>();
+                LongSparseArray<TLRPC.User> usersDict = new LongSparseArray<>();
+                for (int a = 0, N = users.size(); a < N; a++) {
+                    TLRPC.User user = users.get(a);
+                    ids.add(user.id);
+                    usersDict.put(user.id, user);
+                }
+                ArrayList<TLRPC.User> loadedUsers = new ArrayList<>();
+                getUsersInternal(ids, loadedUsers);
+                for (int a = 0, N = loadedUsers.size(); a < N; a++) {
+                    TLRPC.User user = loadedUsers.get(a);
+                    TLRPC.User updateUser = usersDict.get(user.id);
+                    if (updateUser != null) {
+                        if (updateUser.first_name != null && updateUser.last_name != null) {
+                            if (!UserObject.isContact(user)) {
+                                user.first_name = updateUser.first_name;
+                                user.last_name = updateUser.last_name;
+                            }
+                            user.username = updateUser.username;
+                        } else if (updateUser.photo != null) {
+                            user.photo = updateUser.photo;
+                        } else if (updateUser.phone != null) {
+                            user.phone = updateUser.phone;
+                        }
+                    }
+                }
+
+                if (!loadedUsers.isEmpty()) {
+                    if (withTransaction) {
+                        database.beginTransaction();
+                    }
+                    putUsersInternal(loadedUsers);
+                    if (withTransaction) {
+                        database.commitTransaction();
+                    }
+                }
+            }
+            return complete;
+        } catch (Exception e) {
+            checkSQLException(e);
+            return false;
+        } finally {
+            if (transactionDatabase != null) {
+                transactionDatabase.commitTransaction();
+            }
+            if (state != null) {
+                state.dispose();
+            }
+        }
+    }
+
+void updateUsers(ArrayList<TLRPC.User> users, boolean onlyStatus, boolean withTransaction, boolean useQueue) {
         if (users == null || users.isEmpty()) {
             return;
         }
