@@ -4707,12 +4707,6 @@ public class StarsController {
     }
 
 
-    return sameUniqueGift((TL_stars.TL_starGiftUnique) a.gift, (TL_stars.TL_starGiftUnique) b.gift);
-        }
-        return a.gift instanceof TL_stars.TL_starGift && b.gift instanceof TL_stars.TL_starGift &&
-            a.gift.id != 0 && a.gift.id == b.gift.id && a.gift_num > 0 && a.gift_num == b.gift_num;
-    }
-
     public static boolean sameUniqueGift(TL_stars.TL_starGiftUnique a, TL_stars.TL_starGiftUnique b) {
         if (a == null || b == null) return false;
         if (a == b) return true;
