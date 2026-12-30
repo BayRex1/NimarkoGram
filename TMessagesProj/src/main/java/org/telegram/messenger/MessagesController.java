@@ -4344,6 +4344,7 @@ public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_sta
         getColorPalette().cleanup();
         getTranslateController().cleanup();
         getSavedMessagesController().cleanup();
+        profileUpdates = new ProfileUpdates(this);
         GramWallet.cleanup(currentAccount);
         org.telegram.ui.Wallet.GramWalletStaking.cleanup(currentAccount);
         if (storiesController != null) {
