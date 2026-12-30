@@ -2486,7 +2486,14 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_stars.StarGift gift) {
+        updateEmojiStatus(dialogId, newStatus, gift, null);
+    }
+
+public void updateEmojiStatus(long dialogId, TLRPC.EmojiStatus newStatus, TL_stars.StarGift gift, Runnable onDone) {
         final boolean myself = dialogId == 0 || dialogId == getUserConfig().getClientUserId();
+        if (myself) {
+            beginSelfEdit();
+        }
         TLRPC.EmojiStatus new_emoji_status = newStatus;
         if (new_emoji_status instanceof TLRPC.TL_inputEmojiStatusCollectible && gift instanceof TL_stars.TL_starGiftUnique) {
             new_emoji_status = emojiStatusCollectibleFromGift((TL_stars.TL_starGiftUnique) gift);
@@ -2518,7 +2525,14 @@ public class MessagesController extends BaseController implements NotificationCe
         }
         getMessagesController().updateEmojiStatusUntilUpdate(dialogId, new_emoji_status);
         getNotificationCenter().postNotificationName(NotificationCenter.updateInterfaces, MessagesController.UPDATE_MASK_EMOJI_STATUS);
-        getConnectionsManager().sendRequest(r, null);
+        getConnectionsManager().sendRequest(r, (res, err) -> AndroidUtilities.runOnUIThread(() -> {
+            if (myself) {
+                endSelfEdit();
+            }
+            if (onDone != null) {
+                onDone.run();
+            }
+        }));
     }
 
     public void removeFilter(DialogFilter filter) {
@@ -4885,7 +4899,42 @@ public class MessagesController extends BaseController implements NotificationCe
             }
         });
     }
-    public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache) {
+    private int selfEditsPending, selfEditsVersion;
+
+    public void beginSelfEdit() {
+        selfEditsPending++;
+        selfEditsVersion++;
+    }
+
+    public void endSelfEdit() {
+        selfEditsPending = Math.max(0, selfEditsPending - 1);
+        selfEditsVersion++;
+    }
+
+    public int getSelfStateVersion() {
+        return selfEditsPending > 0 ? -1 : selfEditsVersion;
+    }
+
+    public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache, int selfStateVersion) {
+        if (users != null && (selfStateVersion == -1 || selfStateVersion != selfEditsVersion)) {
+            final long selfId = getUserConfig().getClientUserId();
+            ArrayList<TLRPC.User> others = null;
+            for (int i = 0; i < users.size(); ++i) {
+                final TLRPC.User user = users.get(i);
+                if (user != null && user.id == selfId) {
+                    others = new ArrayList<>(users);
+                    others.remove(i);
+                    break;
+                }
+            }
+            if (others != null) {
+                users = others;
+            }
+        }
+        putUsers(users, fromCache);
+    }
+
+public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache) {
         if (users == null || users.isEmpty()) {
             return;
         }
@@ -23843,16 +23892,25 @@ public class MessagesController extends BaseController implements NotificationCe
 
         public final int currentAccount;
         public final long dialogId;
+        final ProfileUpdates.Change session;
+        private int revision;
+        private int pendingMoves;
+        private boolean refreshPending;
+        private boolean profileHeader;
 
         public SavedMusicList(int currentAccount, long dialogId) {
             this.currentAccount = currentAccount;
             this.dialogId = dialogId;
+            session = MessagesController.getInstance(currentAccount).profileUpdates().begin();
         }
 
         public void setup(TLRPC.Document document) {
+            profileHeader = true;
             list.clear();
+            list.add(toMessageObject(document));
+            totalCount = 0;
+            endReached = false;
             load();
-            list.add(0, this.toMessageObject(document));
         }
 
         public final ArrayList<MessageObject> list = new ArrayList<>();
@@ -23873,13 +23931,25 @@ public class MessagesController extends BaseController implements NotificationCe
         public boolean endReached;
         public boolean loading;
         public void load() {
-            if (loading || endReached) return;
+            load(false);
+        }
 
+        private void load(boolean refresh) {
+            if (!session.isCurrent() || !refresh && endReached) return;
+            if (loading || pendingMoves > 0) {
+                refreshPending |= refresh;
+                return;
+            }
+            if (refresh) refreshPending = false;
             loading = true;
+            final int version = revision;
+            final boolean first = refresh || totalCount <= 0;
+            final boolean mine = dialogId == UserConfig.getInstance(currentAccount).getClientUserId();
+            final ProfileUpdates.Change read = MessagesController.getInstance(currentAccount).profileUpdates().begin();
 
             final TLRPC.TL_getSavedMusic req = new TLRPC.TL_getSavedMusic();
             req.id = MessagesController.getInstance(currentAccount).getInputUser(dialogId);
-            req.offset = totalCount <= 0 ? 0 : this.list.size();
+            req.offset = first ? 0 : this.list.size();
             req.limit = 30;
             ConnectionsManager.getInstance(currentAccount).sendRequest(req, (res, err) -> {
                 final ArrayList<MessageObject> messageObjects = new ArrayList<>();
@@ -23890,22 +23960,36 @@ public class MessagesController extends BaseController implements NotificationCe
                     }
                 }
                 AndroidUtilities.runOnUIThread(() -> {
-                    if (res instanceof TLRPC.TL_savedMusic) {
-                        final TLRPC.TL_savedMusic r = (TLRPC.TL_savedMusic) res;
-                        if (totalCount <= 0 && list.size() == 1) {
-                            if (list.get(0).getDocument() != null && !messageObjects.isEmpty() && messageObjects.get(0).getDocument() != null && list.get(0).getDocument().id == messageObjects.get(0).getDocument().id) {
-                                messageObjects.remove(0);
-                            } else {
-                                list.clear();
-                            }
-                        }
-                        totalCount = r.count;
-                        list.addAll(messageObjects);
-                        endReached = list.size() >= totalCount;
-                    }
-
                     loading = false;
+                    if (!session.isCurrent()) return;
+                    if (version != revision || mine && !read.canApplyMusicPage()) {
+                        if (refreshPending || totalCount <= 0 && MediaController.getInstance().currentSavedMusicList == this) load(true);
+                        return;
+                    }
+                    if (res instanceof TLRPC.TL_savedMusic) {
+                        final TLRPC.TL_savedMusic page = (TLRPC.TL_savedMusic) res;
+                        if (first) {
+                            HashMap<Long, MessageObject> existing = new HashMap<>();
+                            for (MessageObject old : list) {
+                                if (old.getDocument() != null) existing.put(old.getDocument().id, old);
+                            }
+                            list.clear();
+                            for (MessageObject item : messageObjects) {
+                                MessageObject old = existing.get(item.getDocument().id);
+                                list.add(old != null ? old : item);
+                            }
+                        } else {
+                            list.addAll(messageObjects);
+                        }
+                        totalCount = page.count;
+                        endReached = list.size() >= totalCount;
+                        if (first && mine && profileHeader) read.receivedMusicPage(getFirstDocument());
+                    }
                     NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.musicListLoaded, this);
+                    if (refreshPending) {
+                        refreshPending = false;
+                        load(true);
+                    }
                 });
             });
         }
@@ -23917,16 +24001,30 @@ public class MessagesController extends BaseController implements NotificationCe
             return messageObject.getDocument();
         }
 
-        public void remove(MessageObject messageObject) {
-            final TLRPC.Document lastFirstDocument = getFirstDocument();
-            list.remove(messageObject);
-            if (getFirstDocument() != lastFirstDocument) {
-                updateFirstMusic();
+        void applySong(TLRPC.Document document, boolean saved) {
+            ++revision;
+            MessageObject existing = null;
+            for (int i = list.size() - 1; i >= 0; --i) {
+                TLRPC.Document item = list.get(i).getDocument();
+                if (item != null && item.id == document.id) existing = list.remove(i);
+            }
+            if (saved) {
+                list.add(0, existing != null ? existing : toMessageObject(document));
+                if (existing == null && (totalCount > 0 || endReached)) ++totalCount;
+            } else if (existing != null && totalCount > 0) {
+                --totalCount;
             }
         }
 
+        public void remove(MessageObject messageObject) {
+            if (messageObject == null || messageObject.getDocument() == null || !session.isCurrent()) return;
+            applySong(messageObject.getDocument(), false);
+            updateFirstMusic();
+        }
+
         public void add(TLRPC.Document document) {
-            list.add(0, toMessageObject(document));
+            if (document == null || !session.isCurrent()) return;
+            applySong(document, true);
             updateFirstMusic();
         }
 
@@ -23934,12 +24032,13 @@ public class MessagesController extends BaseController implements NotificationCe
             if (fromPosition < 0 || fromPosition >= list.size() || toPosition < 0 || toPosition >= list.size() || fromPosition == toPosition) {
                 return;
             }
-            final TLRPC.Document lastFirstDocument = getFirstDocument();
+            if (!session.isCurrent() || dialogId != UserConfig.getInstance(currentAccount).getClientUserId()
+                    || list.get(fromPosition).getDocument() == null) return;
             final MessageObject fromItem = list.remove(fromPosition);
             list.add(toPosition, fromItem);
-            if (getFirstDocument() != lastFirstDocument) {
-                updateFirstMusic();
-            }
+            final int version = ++revision;
+            ++pendingMoves;
+            final ProfileUpdates.Change change = MessagesController.getInstance(currentAccount).profileUpdates().begin();
 
             final MessageObject after = toPosition == 0 ? null : list.get(toPosition - 1);
 
@@ -23966,26 +24065,24 @@ public class MessagesController extends BaseController implements NotificationCe
                 }
             }
             req.unsave = false;
-            ConnectionsManager.getInstance(currentAccount).sendRequest(req, null);
+            ConnectionsManager.getInstance(currentAccount).sendRequest(req, (result, error) -> AndroidUtilities.runOnUIThread(() -> {
+                if (!change.isCurrent()) return;
+                if (error != null || !(result instanceof TLRPC.TL_boolTrue)) {
+                    refreshPending = true;
+                } else if (version == revision && !refreshPending) {
+                    change.confirmFirstMusic(getFirstDocument());
+                }
+                if (--pendingMoves == 0 && refreshPending) {
+                    refreshPending = false;
+                    load(true);
+                }
+            }));
         }
 
         public void updateFirstMusic() {
-            final TLRPC.Document firstMusic = getFirstDocument();
-
-            final TLRPC.UserFull userFull = MessagesController.getInstance(currentAccount).getUserFull(dialogId);
-            if (userFull == null) return;
-
-            if (firstMusic == null) {
-                userFull.flags2 &=~ TLObject.FLAG_21;
-                userFull.saved_music = null;
-            } else {
-                userFull.flags2 |= TLObject.FLAG_21;
-                userFull.saved_music = firstMusic;
+            if (session.isCurrent() && dialogId == UserConfig.getInstance(currentAccount).getClientUserId()) {
+                MessagesController.getInstance(currentAccount).profileUpdates().begin().confirmFirstMusic(getFirstDocument());
             }
-
-            MessagesStorage.getInstance(currentAccount).updateUserInfo(userFull, false);
-            UserConfig.getInstance(currentAccount).saveConfig(true);
-            NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.profileMusicUpdated, dialogId);
         }
 
     }
