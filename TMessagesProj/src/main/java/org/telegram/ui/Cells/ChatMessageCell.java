@@ -11885,9 +11885,6 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
         if (currentMessageObject == null) {
             return;
         }
-        if (super.invalidateCallback != null) {
-            super.invalidateCallback.run();
-        }
         if (overrideInvalidate != null) {
             overrideInvalidate.run();
             return;
