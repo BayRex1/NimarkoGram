@@ -25242,7 +25242,21 @@ public class ChatActivity extends BaseFragment implements
         return false;
     }
 
-    public boolean isFeedSearch() {
+    
+    public boolean isFeedVideoVisible(MessageObject message) {
+        if (message == null || chatListView == null || !isFeedSearch() || !isResumed()) return false;
+        for (int i = 0; i < chatListView.getChildCount(); i++) {
+            View child = chatListView.getChildAt(i);
+            if (child instanceof ChatMessageCell cell) {
+                MessageObject visible = cell.getMessageObject();
+                if (visible != null && visible.getId() == message.getId()
+                        && visible.getDialogId() == message.getDialogId()) return true;
+            }
+        }
+        return false;
+    }
+
+public boolean isFeedSearch() {
         return chatMode == MODE_SEARCH && searchType == SEARCH_FEED;
     }
     private void updateFeedDiscussionState(ChatMessageCell cell, MessageObject messageObject, MessageObject.GroupedMessages group) {
