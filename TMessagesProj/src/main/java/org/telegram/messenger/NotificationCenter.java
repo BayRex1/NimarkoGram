@@ -24,7 +24,6 @@ import androidx.annotation.UiThread;
 import androidx.collection.MutableIntList;
 
 import app.nimarkogram.messenger.diagnostics.RawProxyDiagnostics;
-import app.nimarkogram.messenger.deletedmessages.DeletedMessagesController;
 
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.BottomSheet;
@@ -69,6 +68,8 @@ public class NotificationCenter {
     public static final int contactsImported = totalEvents++;
     public static final int hasNewContactsToImport = totalEvents++;
     public static final int channelNewsUpdated = totalEvents++;
+    public static final int newsSettingsUpdated = totalEvents++;
+    public static final int newsFeedRead = totalEvents++;
     public static final int chatDidCreated = totalEvents++;
     public static final int chatDidFailCreate = totalEvents++;
     public static final int chatInfoDidLoad = totalEvents++;
@@ -401,7 +402,7 @@ public class NotificationCenter {
     public static final int cgTabsUpdated = totalEvents++;
     public static final int pluginsUpdated = totalEvents++;
     public static final int pluginMenuItemsUpdated = totalEvents++;
-    public static final int customTitleUpdated = totalEvents++;   // NimarkoGram: custom main-title changed in settings -> refresh live DialogsActivity
+    public static final int customTitleUpdated = totalEvents++;
     public static final int pluginSettingsRegistered = totalEvents++;
     public static final int pluginSettingsUnregistered = totalEvents++;
     public static final int pluginIsNotResponding = totalEvents++;
@@ -427,6 +428,12 @@ public class NotificationCenter {
     public static final int feedNeedReload = totalEvents++;
     public static final int feedRowsChanged = totalEvents++;
     public static final int feedInitialNetworkWait = totalEvents++;
+    public static final int profileDesignChanged = totalEvents++;
+    public static final int feedChannelAccessChanged = totalEvents++;
+    public static final int playbackCallStateChanged = totalEvents++;
+    public static final int didApplyDayNightTheme = totalEvents++;
+    public static final int folderPlacementChanged = totalEvents++;
+    public static final int selectionReactionsSettingChanged = totalEvents++;
 
     public static boolean alreadyLogged;
 
@@ -476,6 +483,7 @@ public class NotificationCenter {
         }
 
         private final boolean animationBlocked;
+        private boolean superseded;
         private int id;
         private Object[] args;
     }
@@ -558,6 +566,9 @@ public class NotificationCenter {
 
         @Override
         public void addObserver(NotificationCenterDelegate observer, int id) {}
+
+        @Override
+        public void addWeakObserver(NotificationCenterDelegate observer, int id) {}
 
         @Override
         public void removeObserver(NotificationCenterDelegate observer, int id) {}
@@ -703,7 +714,7 @@ public class NotificationCenter {
                 try {
                     while (next < delayedPostsTmp.size() && !isAnimationInProgress()) {
                         DelayedPost post = delayedPostsTmp.get(next++);
-                        postNotificationNameInternal(post.id, true, post.args);
+                        if (!post.superseded) postNotificationNameInternal(post.id, true, post.args);
                     }
                 } finally {
                     if (next < delayedPostsTmp.size()) {
@@ -793,7 +804,17 @@ public class NotificationCenter {
                 readInterfaceUpdate = readMask != 0;
             }
         }
-        boolean allowDuringAnimation = readInterfaceUpdate || id == startAllHeavyOperations || id == stopAllHeavyOperations || id == didReplacedPhotoInMemCache || id == closeChats || id == invalidateMotionBackground || id == needCheckSystemBarColors || id == messageReceivedByServer2;
+        boolean manualThemeSwitch = id == needSetDayNightTheme && args.length >= 4
+                && Boolean.FALSE.equals(args[1]) && args[2] instanceof int[];
+        if (manualThemeSwitch) {
+            for (int i = delayedPosts.size() - 1; i >= 0; --i) {
+                if (delayedPosts.get(i).id == needSetDayNightTheme) delayedPosts.remove(i);
+            }
+            for (DelayedPost pending : delayedPostsTmp) {
+                if (pending.id == needSetDayNightTheme) pending.superseded = true;
+            }
+        }
+        boolean allowDuringAnimation = manualThemeSwitch || readInterfaceUpdate || id == startAllHeavyOperations || id == stopAllHeavyOperations || id == didReplacedPhotoInMemCache || id == closeChats || id == invalidateMotionBackground || id == needCheckSystemBarColors || id == messageReceivedByServer2;
         ArrayList<Integer> expiredIndices = null;
         if (!allowDuringAnimation && allowedNotifications.size() > 0) {
             int size = allowedNotifications.size();
@@ -864,9 +885,6 @@ public class NotificationCenter {
     @UiThread
     public void postNotificationNameInternal(int id, boolean allowDuringAnimation, Object... supplied) {
         final Object[] args = notificationArgs(id, supplied);
-        if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess || id == messagesDeleted || id == historyCleared) {
-            DeletedMessagesController.onNotification(currentAccount, id, args);
-        }
         if (id == updateInterfaces && args == null) return;
         if (BuildVars.DEBUG_VERSION) {
             if (Thread.currentThread() != ApplicationLoader.applicationHandler.getLooper().getThread()) {
@@ -895,7 +913,8 @@ public class NotificationCenter {
                     postpone = callback.needPostpone(id, currentAccount, args);
                 } catch (RuntimeException | Error failure) {
                     RawProxyDiagnostics.failure(token, failure);
-                    throw failure;
+                    if (!RawProxyDiagnostics.isUnimplementedCallback(callback, failure)) throw failure;
+                    postpone = false;
                 } finally {
                     RawProxyDiagnostics.end(token);
                 }
@@ -974,7 +993,7 @@ public class NotificationCenter {
             observer.didReceivedNotification(id, account, args);
         } catch (RuntimeException | Error failure) {
             RawProxyDiagnostics.failure(token, failure);
-            throw failure;
+            if (!RawProxyDiagnostics.isUnimplementedCallback(observer, failure)) throw failure;
         } finally {
             RawProxyDiagnostics.end(token);
         }
@@ -1126,7 +1145,7 @@ public class NotificationCenter {
         public void didReceivedNotification(int id, int account, Object... args) {
             final NotificationCenterDelegate delegate = reference.get();
             if (delegate != null) {
-                delegate.didReceivedNotification(id, account, args);
+                deliverNotification(delegate, id, account, args);
             } else {
                 center.removeObserverInternal(this, id);
             }
@@ -1234,6 +1253,10 @@ public class NotificationCenter {
                 ? RawProxyDiagnostics.Phase.DEFER_REMOVE : RawProxyDiagnostics.Phase.REMOVE);
         try {
             if (broadcasting != 0) {
+                ArrayList<NotificationCenterDelegate> pending = addAfterBroadcast.get(id);
+                if (pending != null) {
+                    removeMatchingObservers(pending, observer);
+                }
                 ArrayList<NotificationCenterDelegate> arrayList = removeAfterBroadcast.get(id);
                 if (arrayList == null) {
                     arrayList = new ArrayList<>();
@@ -1244,26 +1267,7 @@ public class NotificationCenter {
             }
             ArrayList<NotificationCenterDelegate> objects = observers.get(id);
             if (objects != null) {
-                final NotificationCenterDelegate target = unwrap(observer);
-                if (objects instanceof UniqArrayList) {
-                    objects.remove(observer);
-                    if (target != null) {
-                        objects.remove(target);
-                        objects.remove(new WeakDelegate(null, target));
-                    }
-                    return;
-                }
-                for (int a = objects.size() - 1; a >= 0; a--) {
-                    final NotificationCenterDelegate o = objects.get(a);
-                    if (observer.equals(o)) {
-                        objects.remove(a);
-                    } else if (o instanceof WeakDelegate) {
-                        final NotificationCenterDelegate referent = ((WeakDelegate) o).reference.get();
-                        if (referent == null || referent == target) {
-                            objects.remove(a);
-                        }
-                    }
-                }
+                removeMatchingObservers(objects, observer);
             }
         } catch (RuntimeException | Error failure) {
             RawProxyDiagnostics.failure(token, failure);
@@ -1273,8 +1277,46 @@ public class NotificationCenter {
         }
     }
 
+    private static void removeMatchingObservers(ArrayList<NotificationCenterDelegate> objects, NotificationCenterDelegate observer) {
+        final NotificationCenterDelegate target = unwrap(observer);
+        if (objects instanceof UniqArrayList) {
+            objects.remove(observer);
+            if (target != null) {
+                objects.remove(target);
+                objects.remove(new WeakDelegate(null, target));
+            }
+            return;
+        }
+        for (int a = objects.size() - 1; a >= 0; a--) {
+            final NotificationCenterDelegate o = objects.get(a);
+            if (observer.equals(o)) {
+                objects.remove(a);
+            } else if (o instanceof WeakDelegate) {
+                final NotificationCenterDelegate referent = ((WeakDelegate) o).reference.get();
+                if (referent == null || referent == target) {
+                    objects.remove(a);
+                }
+            }
+        }
+    }
+
+    private static boolean isLiveObserver(NotificationCenterDelegate observer) {
+        if (observer instanceof WeakObserversGroupImpl) {
+            return ((WeakObserversGroupImpl) observer).reference.get() != null;
+        }
+        return unwrap(observer) != null;
+    }
+
     public boolean hasObservers(int id) {
-        return observers.indexOfKey(id) >= 0;
+        final ArrayList<NotificationCenterDelegate> objects = observers.get(id);
+        if (objects != null) {
+            for (int i = 0; i < objects.size(); i++) {
+                if (isLiveObserver(objects.get(i))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public void addPostponeNotificationsCallback(PostponeNotificationCallback callback) {
@@ -1352,10 +1394,14 @@ public class NotificationCenter {
                 callback.run(args);
             }
         };
-        final View.OnAttachStateChangeListener viewListener = new View.OnAttachStateChangeListener() {
+        final var viewListener = new View.OnAttachStateChangeListener() {
+            boolean cancelled;
+
             @Override
             public void onViewAttachedToWindow(View view) {
-                addObserverInternal(delegate, id);
+                if (!cancelled) {
+                    addObserverInternal(delegate, id);
+                }
             }
             @Override
             public void onViewDetachedFromWindow(View view) {
@@ -1363,8 +1409,13 @@ public class NotificationCenter {
             }
         };
         view.addOnAttachStateChangeListener(viewListener);
+        if (view.isAttachedToWindow()) {
+            viewListener.onViewAttachedToWindow(view);
+        }
 
         return () -> {
+            if (viewListener.cancelled) return;
+            viewListener.cancelled = true;
             view.removeOnAttachStateChangeListener(viewListener);
             removeObserver(delegate, id);
         };
@@ -1450,7 +1501,7 @@ public class NotificationCenter {
     }
 
     private static void sanitizeInternal(NotificationCenter notificationCenter) {
-        if (notificationCenter == null) {
+        if (notificationCenter == null || notificationCenter.broadcasting != 0) {
             return;
         }
 
@@ -1461,13 +1512,10 @@ public class NotificationCenter {
 
             for (int N = list.size(), a = N - 1; a >= 0; a--) {
                 final NotificationCenterDelegate delegate = list.get(a);
-                if (delegate instanceof WeakDelegate) {
-                    if (((WeakDelegate) delegate).reference.get() == null) {
+                if (delegate instanceof WeakDelegate || delegate instanceof WeakObserversGroupImpl) {
+                    if (!isLiveObserver(delegate)) {
                         list.remove(a);
                     }
-                    continue;
-                }
-                if (delegate instanceof WeakObserversGroupImpl) {
                     continue;
                 }
                 if (delegate instanceof BaseController) {
