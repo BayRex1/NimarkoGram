@@ -25244,7 +25244,7 @@ public class ChatActivity extends BaseFragment implements
 
     
     public boolean isFeedVideoVisible(MessageObject message) {
-        if (message == null || chatListView == null || !isFeedSearch() || !isResumed()) return false;
+        if (message == null || chatListView == null || searchType != SEARCH_FEED || isPaused()) return false;
         for (int i = 0; i < chatListView.getChildCount(); i++) {
             View child = chatListView.getChildAt(i);
             if (child instanceof ChatMessageCell cell) {
