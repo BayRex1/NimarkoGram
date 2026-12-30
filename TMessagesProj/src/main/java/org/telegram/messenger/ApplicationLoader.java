@@ -861,6 +861,30 @@ public class ApplicationLoader extends Application {
         return false;
     }
 
+    
+    static File takeImageCacheDir() {
+        return AndroidUtilities.getCacheDir();
+    }
+
+    static void requestNetworkRefresh(boolean notifyAccounts) {
+        ensureCurrentNetworkGet(true);
+        if (!notifyAccounts) return;
+        boolean isSlow = isConnectionSlow() || app.nimarkogram.messenger.AppConfig.slowNetworkMode;
+        for (int account = 0; account < UserConfig.MAX_ACCOUNT_COUNT; account++) {
+            if (!UserConfig.isValidAccount(account)) continue;
+            ConnectionsManager.getInstance(account).checkConnection();
+            FileLoader.getInstance(account).onNetworkChanged(isSlow);
+        }
+    }
+
+    static boolean deferAutomaticDownload() {
+        if (currentNetworkInfo == null) {
+            requestNetworkRefresh(true);
+            return true;
+        }
+        return false;
+    }
+
     public static int getAutodownloadNetworkType() {
         try {
             ensureCurrentNetworkGet(false);
