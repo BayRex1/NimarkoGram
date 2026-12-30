@@ -955,9 +955,6 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
             });
         }
 
-        private final java.util.HashSet<Integer> deletedIds = new java.util.HashSet<>();
-        private long nextHistoryCheck;
-
         private boolean ownsChannel(long channelId) {
             return channelId > 0 && channel_id == channelId && searchUserId != 0 && isCurrent(searchId, searchUserId);
         }
