@@ -5860,6 +5860,7 @@ public class Theme extends com.exteragram.messenger.utils.ui.LegacyThemeFields {
             MessagesController.getInstance(themeInfo.account).saveTheme(themeInfo, themeInfo.getAccent(false), nightTheme, false);
         }
         scheduleMonetPaletteRefresh();
+        BlurSettingsBottomSheet.onThemeApplyed();
     }
 
     private static void applyThemeInBackground(ThemeInfo themeInfo, boolean save, boolean removeWallpaperOverride, final boolean nightTheme, Runnable onDone, Runnable onCancelled, Runnable onBeforeApply, int generation) {
@@ -6060,6 +6061,7 @@ public class Theme extends com.exteragram.messenger.utils.ui.LegacyThemeFields {
         if (previousTheme == null && save && !switchingNightTheme) {
             MessagesController.getInstance(themeInfo.account).saveTheme(themeInfo, themeInfo.getAccent(false), nightTheme, false);
         }
+        BlurSettingsBottomSheet.onThemeApplyed();
         if (onDone != null) {
             onDone.run();
         }
