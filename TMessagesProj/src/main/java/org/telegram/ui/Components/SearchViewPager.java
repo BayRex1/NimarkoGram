@@ -1984,6 +1984,11 @@ public class SearchViewPager extends ViewPagerFixed implements FilteredSearchVie
         }
     }
 
+    public void drawForBlur(Canvas canvas) {
+        if (canvas == null || getVisibility() != View.VISIBLE) return;
+        draw(canvas);
+    }
+
     @Override
     protected void invalidateBlur() {
         parent.invalidateGlass();
