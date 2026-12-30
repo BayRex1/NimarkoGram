@@ -10,6 +10,8 @@
 
 package org.telegram.messenger;
 
+import app.nimarkogram.messenger.deletedmessages.DeletedMessagesController;
+
 import android.app.Activity;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -885,6 +887,10 @@ public class NotificationCenter {
     @UiThread
     public void postNotificationNameInternal(int id, boolean allowDuringAnimation, Object... supplied) {
         final Object[] args = notificationArgs(id, supplied);
+        if (id == didReceiveNewMessages || id == messagesDidLoad || id == messagesDidLoadWithoutProcess
+                || id == messagesDeleted || id == historyCleared) {
+            DeletedMessagesController.onNotification(currentAccount, id, args);
+        }
         if (id == updateInterfaces && args == null) return;
         if (BuildVars.DEBUG_VERSION) {
             if (Thread.currentThread() != ApplicationLoader.applicationHandler.getLooper().getThread()) {
