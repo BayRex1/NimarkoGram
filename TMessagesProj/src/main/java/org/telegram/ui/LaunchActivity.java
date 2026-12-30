@@ -345,6 +345,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
     public ActionBarLayout actionBarLayout;
     private ActionBarLayout layersActionBarLayout;
     public ActionBarLayout rightActionBarLayout;
+    private FragmentContextView.SplitMusicPanels splitMusicPanels;
     private RelativeLayout launchLayout;
     private FrameLayout shadowTablet;
     private SizeNotifierFrameLayout backgroundTablet;
@@ -1212,6 +1213,7 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
             rightActionBarLayout.setFragmentStackChangedListener(
                     () -> navigationRequestGeneration.incrementAndGet());
             rightActionBarLayout.setDelegate(this);
+            splitMusicPanels = new FragmentContextView.SplitMusicPanels(actionBarLayout, rightActionBarLayout, () -> !tabletFullSize);
             launchLayout.addView(rightActionBarLayout.getView());
 
             shadowTablet = new FrameLayout(this);
@@ -7858,6 +7860,10 @@ public class LaunchActivity extends BasePermissionsActivity implements INavigati
 
     public INavigationLayout getRightActionBarLayout() {
         return rightActionBarLayout;
+    }
+
+    public FragmentContextView.SplitMusicPanels getSplitMusicPanels() {
+        return splitMusicPanels;
     }
 
     @Override
