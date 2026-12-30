@@ -395,6 +395,77 @@ public class ProfileChannelCell extends FrameLayout implements Theme.Colorable {
         long presentedFrameTime;
         final Runnable advanceFrame = this::advance;
 
+
+        private final java.util.HashSet<Integer> deletedIds = new java.util.HashSet<>();
+        private long nextHistoryCheck;
+
+        private boolean ownsChannel(long channelId) {
+            return channelId > 0 && channel_id == channelId && searchUserId != 0 && isCurrent(searchId, searchUserId);
+        }
+
+        public boolean refreshLatest(long channelId, boolean force) {
+            if (!ownsChannel(channelId) || !force && (loading || android.os.SystemClock.elapsedRealtime() < nextHistoryCheck)) return false;
+            loading = true;
+            requestMessages(++searchId, searchUserId, channelId, message_id, true);
+            return true;
+        }
+
+        public boolean onMessages(long channelId, java.util.List<?> changes, boolean editsOnly) {
+            if (!ownsChannel(channelId)) return false;
+            final ArrayList<TLRPC.Message> messages = new ArrayList<>();
+            for (MessageObject old : messageObjects) messages.add(old.messageOwner);
+            final int latest = messages.isEmpty() ? 0 : messages.get(messages.size() - 1).id;
+            boolean changed = false;
+            for (Object value : changes) {
+                if (!(value instanceof MessageObject)) continue;
+                MessageObject item = (MessageObject) value;
+                TLRPC.Message message = item.messageOwner;
+                if (item.currentAccount != currentAccount || item.deleted || !isUsableMessage(message)
+                        || item.getDialogId() != -channelId || deletedIds.contains(message.id)) continue;
+                int index = -1;
+                for (int i = 0; i < messages.size(); i++) {
+                    if (messages.get(i).id == message.id) { index = i; break; }
+                }
+                if (index >= 0) {
+                    if (message.edit_date < messages.get(index).edit_date) continue;
+                    messages.set(index, message);
+                } else {
+                    boolean editingTarget = loading && messages.isEmpty() && message.id == message_id;
+                    if (editsOnly && !editingTarget) continue;
+                    if (message.id < latest && (message.grouped_id == 0
+                            || messages.get(messages.size() - 1).grouped_id != message.grouped_id)) continue;
+                    messages.add(message);
+                }
+                changed = true;
+            }
+            if (!changed || !selectMessages(messages)) return false;
+            ++searchId;
+            done(false);
+            return true;
+        }
+
+        public boolean onDeleted(long channelId, java.util.List<?> ids) {
+            if (!ownsChannel(channelId) || ids.isEmpty()) return false;
+            boolean changed = false;
+            for (int i = messageObjects.size() - 1; i >= 0; i--) {
+                int id = messageObjects.get(i).getId();
+                if (ids.contains(id)) {
+                    deletedIds.add(id);
+                    messageObjects.remove(i);
+                    changed = true;
+                }
+            }
+            if (loading && ids.contains(message_id)) {
+                deletedIds.add(message_id);
+                changed = true;
+            }
+            if (!changed) return false;
+            ++searchId;
+            nextHistoryCheck = 0;
+            done(false);
+            return true;
+        }
+
         private boolean isCurrent() {
             return !stopped && previewRevealObserver == this && state.revealObserver == this
                     && state == previewState && binding == previewBinding && needsPreviewRevealWake()
