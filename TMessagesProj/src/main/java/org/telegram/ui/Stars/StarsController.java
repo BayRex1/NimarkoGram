@@ -4705,4 +4705,18 @@ public class StarsController {
         AmountUtils.Amount balance = getInstance(currentAccount, amount.currency).getBalanceAmount();
         return balance.asNano() >= amount.asNano();
     }
+
+
+    return sameUniqueGift((TL_stars.TL_starGiftUnique) a.gift, (TL_stars.TL_starGiftUnique) b.gift);
+        }
+        return a.gift instanceof TL_stars.TL_starGift && b.gift instanceof TL_stars.TL_starGift &&
+            a.gift.id != 0 && a.gift.id == b.gift.id && a.gift_num > 0 && a.gift_num == b.gift_num;
+    }
+
+    public static boolean sameUniqueGift(TL_stars.TL_starGiftUnique a, TL_stars.TL_starGiftUnique b) {
+        if (a == null || b == null) return false;
+        if (a == b) return true;
+        if (a.id != 0 && b.id != 0) return a.id == b.id;
+        return !TextUtils.isEmpty(a.slug) && a.slug.equals(b.slug);
+    }
 }
