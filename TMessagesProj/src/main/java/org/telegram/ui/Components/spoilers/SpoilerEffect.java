@@ -48,6 +48,7 @@ import org.telegram.ui.CachedStaticLayout;
 import org.telegram.ui.Cells.BaseCell;
 import org.telegram.ui.Components.Easings;
 import org.telegram.ui.Components.QuoteSpan;
+import org.telegram.ui.Components.SizeNotifierFrameLayout;
 import org.telegram.ui.Components.TextStyleSpan;
 
 import java.util.ArrayList;
