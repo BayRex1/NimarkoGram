@@ -5614,7 +5614,16 @@ public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache) {
         });
     }
 
+    public void refreshJoinedFeedChannel(TLRPC.InputChannel channel, Object source) {
+        if (channel == null || channel.channel_id == 0) return;
+        loadFullChat(channel.channel_id, 0, true, channel);
+    }
+
     public void loadFullChat(long chatId, int classGuid, boolean force) {
+        loadFullChat(chatId, classGuid, force, null);
+    }
+
+    private void loadFullChat(long chatId, int classGuid, boolean force, TLRPC.InputChannel joinedChannel) {
         long lastLoadedTime = loadedFullChats.get(chatId, 0);
         boolean loaded = lastLoadedTime > 0;
         if (loadingFullChats.contains(chatId) || !force && loaded) {
@@ -5624,11 +5633,11 @@ public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache) {
         TLObject request;
         long dialogId = -chatId;
         TLRPC.Chat chat = getChat(chatId);
-        var feedAccess = ChatObject.isChannel(chat) && app.nimarkogram.messenger.feed.TimelineController.peekInstance(currentAccount) != null
+        var feedAccess = (joinedChannel != null || ChatObject.isChannel(chat)) && app.nimarkogram.messenger.feed.TimelineController.peekInstance(currentAccount) != null
                 ? app.nimarkogram.messenger.feed.NativeFeedSources.accessStamp(currentAccount, dialogId) : null;
-        if (ChatObject.isChannel(chat)) {
+        if (joinedChannel != null || ChatObject.isChannel(chat)) {
             TLRPC.TL_channels_getFullChannel req = new TLRPC.TL_channels_getFullChannel();
-            req.channel = getInputChannel(chat);
+            req.channel = joinedChannel != null ? joinedChannel : getInputChannel(chat);
             request = req;
             loadChannelAdmins(chatId, !loaded);
         } else {
@@ -5646,7 +5655,7 @@ public void putUsers(ArrayList<TLRPC.User> users, boolean fromCache) {
                 getMessagesStorage().updateChatInfo(res.full_chat, false);
                 getStoriesController().updateStoriesFromFullPeer(dialogId, res.full_chat.stories);
                 ChatThemeController.getInstance(currentAccount).saveChatWallpaper(-chatId, res.full_chat.wallpaper);
-                if (ChatObject.isChannel(chat)) {
+                if (joinedChannel != null || ChatObject.isChannel(chat)) {
                     Integer value = dialogs_read_inbox_max.get(dialogId);
                     if (value == null) {
                         value = getMessagesStorage().getDialogReadMax(false, dialogId);
