@@ -311,6 +311,12 @@ public class MessagesController extends BaseController implements NotificationCe
     private long updatesStartWaitTimeSeq;
     private long updatesStartWaitTimePts;
     private long updatesStartWaitTimeQts;
+    private volatile ProfileUpdates profileUpdates = new ProfileUpdates(this);
+
+    public ProfileUpdates profileUpdates() {
+        return profileUpdates;
+    }
+
     private final LongSparseArray<TLRPC.UserFull> fullUsers = new LongSparseArray<>();
     private final LongSparseArray<TLRPC.ChatFull> fullChats = new LongSparseArray<>();
     private final LongSparseArray<ChatObject.Call> groupCalls = new LongSparseArray<>();
