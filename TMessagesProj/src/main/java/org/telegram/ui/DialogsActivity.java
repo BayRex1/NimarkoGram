@@ -1089,9 +1089,19 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
         }
     }
 
-    private class ContentView extends SizeNotifierFrameLayout {
+    public void invalidateGlass() {
+        if (getView() != null) getView().invalidate();
+    }
+
+    private class ContentView extends SizeNotifierFrameLayout implements ActionBar.BlurredBackgroundDrawer {
 
         private Paint actionBarSearchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        @Override
+        public void drawBlurRect(Canvas canvas, float y, Rect rect, Paint scrimPaint) {
+            super.drawBlurRect(canvas, y, rect, scrimPaint, true);
+        }
+
 
         public ContentView(Context context) {
             super(context);
@@ -6045,7 +6055,6 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
             commentView.shouldDrawBackground = false;
             contentView.setClipChildren(false);
             contentView.setClipToPadding(false);
-            commentView.allowBlur = false;
             commentView.forceSmoothKeyboard(true);
             commentView.setAllowStickersAndGifs(true, false, false);
             commentView.setForceShowSendButton(true, false);
