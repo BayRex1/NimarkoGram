@@ -118,6 +118,7 @@ import org.telegram.ui.Components.CompatDrawable;
 import org.telegram.ui.Components.CubicBezierInterpolator;
 import org.telegram.ui.Components.EffectsTextView;
 import org.telegram.ui.Components.ExtendedGridLayoutManager;
+import org.telegram.ui.Components.ListView.AdapterWithDiffUtils;
 import org.telegram.ui.Components.FlickerLoadingView;
 import org.telegram.ui.Components.LayoutHelper;
 import org.telegram.ui.Components.LinkSpanDrawable;
@@ -183,6 +184,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
 
     private final ArrayList<GiftPremiumBottomSheet.GiftTier> premiumTiers = new ArrayList<>();
 
+    private static final int RETRY_MY_GIFTS = -1001;
     private final StarsController.GiftsList myGifts;
     private int TAB_ALL = -1;
     private int TAB_MY_GIFTS = -1;
@@ -471,6 +473,12 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
         recyclerListView.setOnItemClickListener((view, position) -> {
             final UItem item = adapter.getItem(position - 1);
             if (item == null) return;
+            if (item.id == RETRY_MY_GIFTS) {
+                if (selectedTab == TAB_MY_GIFTS && myGifts != null && recyclerListView.getChildAdapterPosition(view) == position) {
+                    myGifts.retryLoad();
+                }
+                return;
+            }
 
             if (item.instanceOf(GiftCell.Factory.class)) {
                 if (item.object instanceof GiftPremiumBottomSheet.GiftTier) {
@@ -1144,6 +1152,22 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
         return adapter;
     }
 
+    private static void appendMyGiftsFooter(ArrayList<UItem> items, StarsController.GiftsList list) {
+        if (list == null) return;
+        if (list.hasLoadError()) {
+            items.add(UItem.asButton(RETRY_MY_GIFTS, getString(R.string.Retry)).accent());
+        } else if (!list.endReached) {
+            list.load();
+            if (list.loading) appendLoadingGifts(items);
+        }
+    }
+
+    private static void appendLoadingGifts(ArrayList<UItem> items) {
+        for (int i = 4; i <= 6; i++) {
+            items.add(UItem.asFlicker(i, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
+        }
+    }
+
     public void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
         tabsShown = false;
         premiumShown = false;
@@ -1267,15 +1291,10 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                     giftsCount++;
                 }
             }
-            if (selectedTab == TAB_MY_GIFTS && myGifts != null && !myGifts.endReached) {
-                myGifts.load();
-                items.add(UItem.asFlicker(4, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
-                items.add(UItem.asFlicker(5, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
-                items.add(UItem.asFlicker(6, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
-            } else if (selectedTab != TAB_MY_GIFTS && s.giftsLoading) {
-                items.add(UItem.asFlicker(4, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
-                items.add(UItem.asFlicker(5, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
-                items.add(UItem.asFlicker(6, FlickerLoadingView.STAR_GIFT).setSpanCount(1));
+            if (selectedTab == TAB_MY_GIFTS) {
+                appendMyGiftsFooter(items, myGifts);
+            } else if (s.giftsLoading) {
+                appendLoadingGifts(items);
             }
             items.add(UItem.asSpace(dp(giftsCount < 9 ? 300 : 40)));
         } else if (userSettings != null && !userSettings.disallow_unique_stargifts && gifts.isEmpty()) {
@@ -1311,6 +1330,17 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
     public static class GiftCell extends FrameLayout implements Theme.Colorable {
 
         private static final float GRAM_PRICE_ICON_SCALE = 1.2f;
+
+        private static final int PRICE_TOP_DP = 103;
+        private static final int PRICE_BOTTOM_MARGIN_DP = 11;
+
+        private static final int RESALE_PRICE_TOP_DP = 79;
+        private static final int PRICE_HEIGHT_DP = 26;
+
+        static int getProfileRowMinHeight() {
+            int content = Math.max(dp(PRICE_TOP_DP), dp(RESALE_PRICE_TOP_DP) + dp(PRICE_HEIGHT_DP));
+            return content + dp(PRICE_BOTTOM_MARGIN_DP) + 2 * dp(CardBackground.PADDING_VERTICAL_DP);
+        }
 
         private final int currentAccount;
         private final Theme.ResourcesProvider resourcesProvider;
@@ -1359,6 +1389,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             addView(ribbon, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.RIGHT | Gravity.TOP, 0, 2, 1, 0));
 
             imageView = new BackupImageView(context);
+            imageView.getImageReceiver().setCurrentAccount(currentAccount);
             imageView.getImageReceiver().setAutoRepeat(0);
             imageView.getImageReceiver().setCrossfadeOnReady(true);
             imageView.getImageReceiver().setCrossfadeOnReadyWithPreview(true);
@@ -1406,12 +1437,12 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             priceView.setGravity(Gravity.CENTER);
 
             priceView.setTextColor(0xFF3391D4);
-            card.addView(priceLayout, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 0, 0, 0, 11));
+            card.addView(priceLayout, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, LayoutHelper.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM, 0, 0, 0, PRICE_BOTTOM_MARGIN_DP));
 
             priceBackground = new StarsBackgroundView(context);
             priceBackground.setBackgroundColor(0xFF0000FF);
             priceLayout.addView(priceBackground, LayoutHelper.createFrame(0, 0));
-            priceLayout.addView(priceView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, 26, Gravity.CENTER));
+            priceLayout.addView(priceView, LayoutHelper.createFrame(LayoutHelper.WRAP_CONTENT, PRICE_HEIGHT_DP, Gravity.CENTER));
 
             priceBackground.setBackground(new StarsBackground(Theme.isCurrentThemeDark() ? 0x1EEBA52D : 0x40E8AB02));
 
@@ -1616,6 +1647,17 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
 
         private Text title, subtitle;
         private final Rect cardBackgroundPadding = new Rect();
+
+        private boolean liftedOnGlass;
+
+        public void setLiftedOnGlass(boolean onGlass) {
+            liftedOnGlass = onGlass;
+        }
+
+        public static void getCardRect(RectF rect, float width, float height) {
+            rect.set(0, 0, width, height);
+            rect.inset(dp(CardBackground.PADDING_HORIZONTAL_DP), dp(CardBackground.PADDING_VERTICAL_DP));
+        }
         public void customDraw(View view, Canvas canvas, float width, float height, float progress) {
             canvas.save();
             canvas.scale(getScaleX(), getScaleY(), width / 2.0f, height / 2.0f);
@@ -1624,7 +1666,9 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             final float topPadding = gift != null ? dp(63) * progress : 0;
 
             cardBackground.setBounds(0, 0, (int) width, (int) height);
+            cardBackground.setLifted(liftedOnGlass ? 0 : Theme.getColor(Theme.key_actionBarDefaultSubmenuBackground, Theme.getWindowsProvider(resourcesProvider)), progress);
             cardBackground.draw(canvas, progress);
+            cardBackground.setLifted(0, 0f);
             cardBackground.getPadding(cardBackgroundPadding);
 
             final float imageSize = lerp(dp(80), dp(120), progress);
@@ -1874,34 +1918,42 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             return false;
         }
 
+        private static boolean samePublicArtwork(TL_stars.SavedStarGift a, TL_stars.SavedStarGift b) {
+            if (!(a.gift instanceof TL_stars.TL_starGift) || !(b.gift instanceof TL_stars.TL_starGift)
+                    || a.saved_id != 0 || b.saved_id != 0 || a.msg_id != 0 || b.msg_id != 0
+                    || a.gift_num != 0 || b.gift_num != 0 || a.gift.id == 0 || a.gift.id != b.gift.id
+                    || a.date != b.date || a.name_hidden != b.name_hidden
+                    || MessageObject.getPeerId(a.from_id) != MessageObject.getPeerId(b.from_id)) return false;
+            final TLRPC.Document first = a.gift.getDocument(), second = b.gift.getDocument();
+            return first != null && second != null && first.id != 0 && first.id == second.id && first.dc_id == second.dc_id;
+        }
+
         private TLRPC.Document lastDocument;
-        private long lastDocumentId;
-        private void setSticker(TLRPC.Document document, Object parentObject) {
+        private void setSticker(TLRPC.Document document, Object parentObject, UniversalRecyclerView profileGrid) {
             if (document == null) {
-                imageView.clearImage();
+                imageView.setImageBitmap(null);
                 lastDocument = null;
-                lastDocumentId = 0;
                 return;
             }
 
-            if (lastDocument == document) return;
-            lastDocument = document;
-            lastDocumentId = document.id;
-
-            // NimarkoGram: MoGram gifts are drawn straight from their .tgs file.
-            if (org.telegram.ui.Stars.StarsIntroActivity.setMoGramLottie(imageView.getImageReceiver(), document, dp(80))) {
-                return;
-            }
-
+            final ImageReceiver receiver = imageView.getImageReceiver();
+            boolean sameSavedGift = parentObject instanceof TL_stars.SavedStarGift saved
+                    && receiver.getParentObject() instanceof TL_stars.SavedStarGift previous
+                    && (StarsController.eq(previous, saved) || profileGrid != null && samePublicArtwork(previous, saved));
+            if (lastDocument == document && parentObject == gift) return;
+            final String filter = "80_80_nolimit_pcache";
             TLRPC.PhotoSize photoSize = FileLoader.getClosestPhotoSizeWithSize(document.thumbs, dp(100));
-            SvgHelper.SvgDrawable svgThumb = DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundGray, 0.3f);
+            Drawable thumb = lastDocument == document && receiver.getMediaLocation() != null
+                    && receiver.getMediaLocation().document == document && receiver.isAttachedToWindow()
+                    ? receiver.getStaticThumb() : DocumentObject.getSvgThumb(document, Theme.key_windowBackgroundGray, 0.3f);
+            lastDocument = document;
 
-            imageView.setImage(
-                ImageLocation.getForDocument(document), "80_80_nolimit_pcache",
-                ImageLocation.getForDocument(photoSize, document), "80_80_nolimit_pcache",
-                svgThumb,
-                parentObject
-            );
+            final boolean visibleRebind = sameSavedGift && profileGrid != null && profileGrid.isComputingLayout()
+                    && profileGrid.isShown() && isAttachedToWindow() && getParent() == null
+                    && getVisibility() == VISIBLE && card.getVisibility() == VISIBLE && imageView.getVisibility() == VISIBLE;
+            receiver.setStickerImage(ImageLocation.getForDocument(document), ImageLocation.getForDocument(photoSize, document),
+                    filter, thumb, parentObject, sameSavedGift, visibleRebind);
+            imageView.onNewImageSet();
         }
 
         public static final int[] PREMIUM_STROKE = new int[] { 0xFFD58F25, 0xFFC8851D };
@@ -1918,7 +1970,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                 cancel = null;
             }
 
-            setSticker(gift.getDocument(), gift);
+            setSticker(gift.getDocument(), gift, null);
             final TL_stars.starGiftAttributeBackdrop backdrop = findAttribute(gift.attributes, TL_stars.starGiftAttributeBackdrop.class);
             cardBackground.setBackdrop(backdrop);
             cardBackground.setPattern(findAttribute(gift.attributes, TL_stars.starGiftAttributePattern.class));
@@ -2027,7 +2079,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                 final int backgroundColor = backdrop != null ? Theme.blendOver(backdrop.center_color | 0xFF000000, Theme.multAlpha(backdrop.pattern_color | 0xFF000000, .55f)) : 0;
                 chanceTextView.setBackground(Theme.createRoundRectDrawable(dp(9), backgroundColor));
             }
-            ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(103);
+            ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(PRICE_TOP_DP);
             ((FrameLayout.LayoutParams) priceLayout.getLayoutParams()).gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             starsPriceView.setVisibility(View.GONE);
 
@@ -2060,12 +2112,16 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
         private TL_stars.SavedStarGift lastUserGift;
 
         public boolean setStarsGift(TL_stars.SavedStarGift userGift, boolean noprice, boolean inCollection) {
+            return setStarsGift(userGift, noprice, inCollection, null);
+        }
+
+        private boolean setStarsGift(TL_stars.SavedStarGift userGift, boolean noprice, boolean inCollection, UniversalRecyclerView profileGrid) {
             if (cancel != null) {
                 cancel.run();
                 cancel = null;
             }
 
-            setSticker(userGift.gift.getDocument(), userGift);
+            setSticker(userGift.gift.getDocument(), userGift, profileGrid);
             final TL_stars.starGiftAttributeBackdrop backdrop = findAttribute(userGift.gift.attributes, TL_stars.starGiftAttributeBackdrop.class);
             cardBackground.setBackdrop(backdrop);
             cardBackground.setPattern(findAttribute(userGift.gift.attributes, TL_stars.starGiftAttributePattern.class));
@@ -2167,7 +2223,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                 tonOnlySaleView.setBackground(Theme.createRoundRectDrawable(dp(10), backgroundColor));
                 tonOnlySaleView.setColorFilter(0xFFFFFFFF);
                 ((FrameLayout.LayoutParams) priceLayout.getLayoutParams()).gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(79);
+                ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(RESALE_PRICE_TOP_DP);
             } else {
                 if (noprice) {
                     priceView.setVisibility(View.GONE);
@@ -2199,7 +2255,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                     applyGoldPriceColors();
                 }
                 ((FrameLayout.LayoutParams) priceLayout.getLayoutParams()).gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-                ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(103);
+                ((MarginLayoutParams) priceLayout.getLayoutParams()).topMargin = dp(PRICE_TOP_DP);
             }
             starsPriceView.setVisibility(View.GONE);
 
@@ -2470,6 +2526,8 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             @Override
             public void bindView(View view, UItem item, boolean divider, UniversalAdapter adapter, UniversalRecyclerView listView) {
                 final GiftCell cell = (GiftCell) view;
+                cell.setMinimumHeight(listView != null && listView.getParent() instanceof ProfileGiftsContainer.Page
+                        ? getProfileRowMinHeight() : 0);
                 boolean animated = false;
                 if (item.object instanceof GiftPremiumBottomSheet.GiftTier) {
                     animated = cell.setPremiumGift((GiftPremiumBottomSheet.GiftTier) item.object);
@@ -2478,7 +2536,9 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                     animated = cell.setStarsGift(gift, item.checked, item.object2 instanceof Boolean ? (Boolean) item.object2 : false, item.accent, item.red, item.locked);
                 } else if (item.object instanceof TL_stars.SavedStarGift) {
                     TL_stars.SavedStarGift gift = (TL_stars.SavedStarGift) item.object;
-                    animated = cell.setStarsGift(gift, item.accent, item.red);
+                    animated = item instanceof ProfileGiftItem
+                            ? cell.setStarsGift(gift, item.accent, item.red, listView)
+                            : cell.setStarsGift(gift, item.accent, item.red);
                 }
                 if (item.collapsed) { // checkable
                     cell.setChecked(item.checked, animated);
@@ -2511,6 +2571,33 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                 return item;
             }
 
+            private static final class ProfileGiftItem extends UItem {
+                private final StarsController.GiftsList source;
+                private final int position;
+
+                ProfileGiftItem(StarsController.GiftsList source, int position, boolean inCollection) {
+                    super(UItem.getFactory(Factory.class).viewType);
+                    this.source = source;
+                    this.position = position;
+                    object = source.gifts.get(position);
+                    spanCount = 1;
+                    accent = true;
+                    red = inCollection;
+                }
+
+                @Override
+                public boolean compare(AdapterWithDiffUtils.Item item) {
+                    if (super.compare(item)) return true;
+                    return item instanceof ProfileGiftItem other && source == other.source
+                            && position == other.position && id == other.id && red == other.red
+                            && samePublicArtwork((TL_stars.SavedStarGift) object, (TL_stars.SavedStarGift) other.object);
+                }
+            }
+
+            static UItem asProfileGift(StarsController.GiftsList source, int position, boolean inCollection) {
+                return new ProfileGiftItem(source, position, inCollection);
+            }
+
             public static UItem asStarGift(int tab, TL_stars.SavedStarGift gift) {
                 return asStarGift(tab, gift, false);
             }
@@ -2529,7 +2616,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
 
             @Override
             public boolean equals(UItem a, UItem b) {
-                if (a.accent != b.accent) return false;
+                if (a.id != b.id || a.accent != b.accent) return false;
                 if (a.object != null || b.object != null) {
                     if (a.object instanceof GiftPremiumBottomSheet.GiftTier) {
                         return a.object == b.object;
@@ -2537,10 +2624,9 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
                         final TL_stars.StarGift ag = (TL_stars.StarGift) a.object;
                         final TL_stars.StarGift bg = (TL_stars.StarGift) b.object;
                         return ag.id == bg.id;
-                    } else if (a.object instanceof TL_stars.SavedStarGift && b.object instanceof TL_stars.SavedStarGift) {
-                        final TL_stars.SavedStarGift ag = (TL_stars.SavedStarGift) a.object;
-                        final TL_stars.SavedStarGift bg = (TL_stars.SavedStarGift) b.object;
-                        return ag.gift.id == bg.gift.id && ag.date == bg.date && ag.saved_id == bg.saved_id;
+                    } else if (a.object instanceof TL_stars.SavedStarGift || b.object instanceof TL_stars.SavedStarGift) {
+                        if (!(a.object instanceof TL_stars.SavedStarGift ag) || !(b.object instanceof TL_stars.SavedStarGift bg)) return false;
+                        return StarsController.eq(ag, bg);
                     }
                 }
                 return (
@@ -3147,7 +3233,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             });
             if (view.isAttachedToWindow()) pattern.attach();
             this.withShadow = withShadow;
-            paint.setColor(themedPaintColor = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider));
+            paint.setColor(themedPaintColor = Theme.getCardColor(resourcesProvider));
             checkShadow(withShadow);
             selectedPaint.setStyle(Paint.Style.STROKE);
             strokePaint.setStyle(Paint.Style.STROKE);
@@ -3184,9 +3270,32 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
         public int selectionStyle = 0;
 
         private int themedPaintColor;
+
+        private int liftedColor;
+        private float liftedProgress;
+
+        public void setLifted(int color, float progress) {
+            liftedColor = color;
+            liftedProgress = progress;
+        }
+
+        private int getFillColor() {
+            final int color = Theme.getCardColor(resourcesProvider);
+            if (liftedProgress <= 0f) {
+                return color;
+            }
+            if (liftedColor == 0) {
+                return Theme.multAlpha(color, 1f - liftedProgress);
+            }
+            if (Color.alpha(color) == 0xFF) {
+                return color;
+            }
+            return ColorUtils.blendARGB(color, liftedColor, liftedProgress);
+        }
+
         public void draw(@NonNull Canvas canvas, float largerParticlesAlpha) {
             if (paint.getColor() == themedPaintColor) {
-                final int color = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
+                final int color = getFillColor();
                 if (color != themedPaintColor) {
                     paint.setColor(themedPaintColor = color);
                 }
@@ -3209,12 +3318,16 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             }
 
             final int shadowColor = Theme.getColor(Theme.key_dialogCardShadow, resourcesProvider);
-            final int filledColor = Theme.getColor(Theme.key_windowBackgroundWhite, resourcesProvider);
+            final int filledColor = getFillColor();
             final boolean canUseShared = r == dp(11)
                 && shadowColor == Theme.getColor(Theme.key_dialogCardShadow)
                 && filledColor == Theme.getColor(Theme.key_windowBackgroundWhite);
 
             checkShadow(withShadow && !canUseShared);
+            final int fillColor = paint.getColor();
+            if (backdrop != null) {
+                paint.setAlpha(0xFF);
+            }
             if (canUseShared) {
                 if (staticSharedBackgroundDrawables == null) {
                     staticSharedBackgroundDrawables = new SharedBackgroundDrawables();
@@ -3241,6 +3354,7 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
             } else {
                 canvas.drawRoundRect(rect, r, r, paint);
             }
+            paint.setColor(fillColor);
 
             final boolean clip = strokeColors != null || backdrop != null && !pattern.isEmpty();
             if (clip) {
@@ -3345,9 +3459,9 @@ public class GiftSheet extends BottomSheetWithRecyclerListView implements Notifi
         public boolean getPadding(@NonNull Rect padding) {
             padding.set(
                 dp(3.33f),
-                dp(4),
+                dp(PADDING_VERTICAL_DP),
                 dp(3.33f),
-                dp(4)
+                dp(PADDING_VERTICAL_DP)
             );
             return true;
         }
