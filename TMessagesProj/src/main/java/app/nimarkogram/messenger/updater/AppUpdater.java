@@ -347,6 +347,17 @@ public class AppUpdater {
 
     private static final int MAX_RESPONSE_BYTES = 64 * 1024;
 
+
+    static void checkFromSheet(BaseFragment fragment, UpdaterSheet sheet) {
+        checkUpdates(fragment, true, null, null, null);
+    }
+
+    static void attachPendingCheck(BaseFragment fragment, UpdaterSheet sheet) {
+        if (fragment != null && !fragment.isFinished && sheet != null) {
+            checkUpdates(fragment, false, null, null, null);
+        }
+    }
+
     public interface OnCheckFailed { void run(); }
 
     public static void checkOnLaunch(BaseFragment fragment) {
